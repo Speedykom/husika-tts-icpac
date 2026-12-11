@@ -5,6 +5,7 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from tts_service.api import server
 from tts_service.api.server import app
 from tts_service.engines.engine_router import EngineRouter
 from tts_service.engines.espeak_engine import ESPEAK_VOICE_MAP, EspeakEngine
@@ -44,7 +45,9 @@ class TestEngineRouter:
         router = EngineRouter()
         engine, code = router.select_engine("swa")
         assert code == "swa"
-        assert engine.name in ("mms", "espeak")
+        # Any engine that serves the language is fine; the router's pick changes
+        # as engines are added (e.g. Piper), so don't pin engine names here.
+        assert engine.supports_language("swa")
 
     def test_falls_back_to_english_for_unknown_language(self):
         router = EngineRouter()
@@ -103,10 +106,21 @@ class TestMmsEngine:
 # ── TTS endpoint ─────────────────────────────────────────────
 
 
+_TEST_API_KEY = "test-api-key"
+_AUTH = {"X-API-Key": _TEST_API_KEY}
+
+
 class TestTTSEndpoint:
+    @pytest.fixture(autouse=True)
+    def _api_key(self, monkeypatch):
+        # /tts requires auth. The server reads API_KEY from the environment at
+        # import time, so set the module value to a dummy key for these tests.
+        monkeypatch.setattr(server, "_API_KEY", _TEST_API_KEY)
+
     def test_rejects_empty_text(self):
         r = client.post(
             "/tts",
+            headers=_AUTH,
             json={
                 "text": "",
                 "lang_code": "en",
@@ -117,6 +131,7 @@ class TestTTSEndpoint:
     def test_falls_back_to_english_for_unknown_language(self):
         r = client.post(
             "/tts",
+            headers=_AUTH,
             json={
                 "text": "hello",
                 "lang_code": "zzz",
@@ -128,6 +143,7 @@ class TestTTSEndpoint:
     def test_rejects_invalid_speed(self):
         r = client.post(
             "/tts",
+            headers=_AUTH,
             json={
                 "text": "hello",
                 "lang_code": "en",
