@@ -37,6 +37,8 @@ backups/
 - If the uploads copy fails, the DB backup is kept, the script exits non-zero
   and nothing is pruned that night. That way the last good snapshot is never
   deleted.
+- The run is then copied off the server and a health check is pinged. See
+  [Off-server copies and alerts](#off-server-copies-and-alerts).
 
 ### Retention
 
@@ -46,11 +48,172 @@ backups/
 - `pre-restore_*/` folders. The newest one is always kept, however old, so
   the last restore can still be undone.
 
+Off-server copies have their own retention, `OFFSITE_KEEP_DAYS` (see below).
+
 ### Requirements
 
-`rsync` must be installed on the host (`apt-get install rsync`). `python3`
-is used by `restore.sh` to validate the DB and check audio files, and is
-present on standard Ubuntu/Debian images.
+`rsync`, `rclone` and `curl` must be installed on the host
+(`apt-get install rsync rclone curl`). `python3` is used by `restore.sh` to
+validate the DB and check audio files, and is present on standard
+Ubuntu/Debian images.
+
+## Off-server copies and alerts
+
+A backup that only lives on the server is lost with the server. After each
+local backup, `backup.sh` copies the run off the server with
+[rclone](https://rclone.org) and reports the result to a dead-man's-switch
+health check.
+
+### What gets copied
+
+`OFFSITE_REMOTE` (in `.env`) names an rclone remote and path, e.g.
+`husika-minio:husika-backups/prod`. Under it:
+
+```
+db/husika_20261211_020001.db          # the night's DB backup
+manifests/uploads_20261211_020001.txt # the files in that night's uploads snapshot
+uploads/audio_....wav                 # one shared folder of upload files
+```
+
+Uploads are write-once, so they are stored once in `uploads/`. Each night's
+manifest records which files that night's snapshot had, so any night can be
+rebuilt exactly without storing a full copy of the uploads every night. The
+DB file is uploaded last: a `db/` entry only appears once its uploads are
+there. rclone verifies each file's checksum after upload.
+
+- **Provider is configuration.** The endpoint and keys live only in the rclone
+  config file (`RCLONE_CONFIG`, default `/root/.config/rclone/rclone.conf`,
+  root-only). It works with MinIO or any other S3-compatible store (Garage,
+  Ceph RGW, SeaweedFS, ...); to switch, edit that file and `OFFSITE_REMOTE`.
+  Inline `:backend,key=...:` remotes are refused because they would put keys
+  on the command line and in the log.
+- **Retention.** `OFFSITE_KEEP_DAYS` (default 30) prunes `db/` and
+  `manifests/` by age after each successful run. It must be at least
+  `BACKUP_KEEP_DAYS`; otherwise every run fails with an error saying so. The
+  `uploads/` pool is not pruned: kept DB backups point into it, and it only
+  grows by what `data/uploads/` grows.
+- **Failures.** If the copy fails (or the config is missing or wrong), the
+  local backup is kept, nothing is pruned locally or off the server, the run
+  exits non-zero and an alert is sent. Local backups are therefore never
+  deleted before they have left the server. If only the uploads snapshot
+  failed, the DB is still copied off the server.
+
+### Alerts (dead-man's switch)
+
+`HEALTHCHECK_URL` (in `.env`) is a [Healthchecks](https://healthchecks.io)
+ping URL, either hosted or self-hosted. Each run pings:
+
+| When | URL | Effect |
+| --- | --- | --- |
+| start | `<url>/start` | starts the run timer |
+| success | `<url>` | check is up |
+| any failure | `<url>/fail` | alert now |
+| no success within period + grace | (nothing) | alert: the run never happened or hung |
+
+The last row is why this is a dead-man's switch: cron not running, the
+server being down or the script hanging all alert, because the checker
+notices the missing ping. Healthchecks forwards alerts to email, Slack,
+Teams, Matrix and others; set that up in its UI.
+
+The ping body is a fixed status line, e.g.
+`husika backup FAILED (exit 1, step: offsite-upload) on <host>. See /var/log/husika-backup.log.`
+It never contains paths, remote names, URLs, keys or log lines. The ping
+URL is handed to curl on stdin, so it is not visible in `ps` and never
+written to the log. A failed ping is logged as a warning but does not fail
+the backup.
+
+If `HEALTHCHECK_URL` is empty, backups still run and each run logs a
+warning that alerts are off.
+
+## One-time server setup
+
+CI ships only the Docker image, so scripts and config reach `/srv/husika`
+by hand. Do this once, as root, after merging HT-81.
+
+**1. Prepare the bucket** (on the MinIO side, with an admin alias in `mc`).
+Use a dedicated user that can only reach this bucket, and turn on
+versioning. Then a deleted or overwritten object stays recoverable for 14
+days, even if the backup server's key is misused:
+
+```bash
+mc mb minio-admin/husika-backups
+mc version enable minio-admin/husika-backups
+mc ilm rule add --noncurrent-expire-days 14 minio-admin/husika-backups
+cat > husika-backup-policy.json <<'EOF'
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+   "Resource": ["arn:aws:s3:::husika-backups"]},
+  {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+   "Resource": ["arn:aws:s3:::husika-backups/*"]}]}
+EOF
+mc admin user add minio-admin husika-backup '<generated secret>'
+mc admin policy create minio-admin husika-backup husika-backup-policy.json
+mc admin policy attach minio-admin husika-backup --user husika-backup
+```
+
+**2. Create the health check.** In Healthchecks, add a check with period
+**1 day** and grace **2 hours**, schedule 02:00 (server time). Add the team
+channel as its integration and copy its ping URL.
+
+**3. On the server**, install the tools and write the rclone config (root
+only):
+
+```bash
+sudo apt-get install -y rclone curl rsync logrotate
+sudo install -d -m 700 /root/.config/rclone
+sudo tee /root/.config/rclone/rclone.conf >/dev/null <<'EOF'
+[husika-minio]
+type = s3
+provider = Minio
+endpoint = https://minio.example.org
+access_key_id = husika-backup
+secret_access_key = <generated secret>
+region = us-east-1
+no_check_bucket = true
+EOF
+sudo chmod 600 /root/.config/rclone/rclone.conf
+sudo rclone lsd husika-minio:husika-backups   # must list without error
+```
+
+**4. Copy the scripts** from a checkout of `main`:
+
+```bash
+scp scripts/backup.sh scripts/restore.sh scripts/offsite_lib.sh \
+    scripts/check_uploads.py scripts/install-cron.sh scripts/husika-backup.logrotate \
+    <user>@<server>:/tmp/
+ssh <user>@<server> 'sudo install -m 755 /tmp/backup.sh /tmp/restore.sh /tmp/install-cron.sh /srv/husika/scripts/ &&
+  sudo install -m 644 /tmp/offsite_lib.sh /tmp/check_uploads.py /tmp/husika-backup.logrotate /srv/husika/scripts/'
+```
+
+**5. Add the settings** to `/srv/husika/.env` (see `.env.production.example`):
+
+```
+OFFSITE_REMOTE=husika-minio:husika-backups/prod
+OFFSITE_KEEP_DAYS=30
+RCLONE_CONFIG=/root/.config/rclone/rclone.conf
+HEALTHCHECK_URL=https://hc-ping.com/<uuid>
+```
+
+`.env` should already be `chmod 600`; the ping URL is a secret too.
+
+**6. Re-run the installer** once. The cron line is unchanged, but this
+installs `/etc/logrotate.d/husika-backup` and warns about anything missing:
+
+```bash
+sudo /srv/husika/scripts/install-cron.sh
+```
+
+**7. Run a backup by hand** and check all three places:
+
+```bash
+sudo DEPLOY_DIR=/srv/husika /srv/husika/scripts/backup.sh
+sudo rclone lsf husika-minio:husika-backups/prod/db   # the new husika_<TS>.db
+```
+
+The Healthchecks check should show a start and a success ping.
+
+**8. Do a test restore** from the off-server copy:
+[offsite-restore-test.md](offsite-restore-test.md).
 
 ### Run a backup by hand
 
@@ -91,6 +254,32 @@ It then stops the stack (the site returns 502 during the restore) and:
 If any copy or rename fails (for example, a full disk), the restore aborts. Any
 partial swap is undone, the live DB and uploads are left as they were, and
 the stack is started again on them.
+
+### Restore from the off-server copy
+
+Use this when the local backups are gone or damaged (for example, a new
+server). It needs rclone and the same `.env` settings and rclone config as
+above. List the off-server backups:
+
+```bash
+sudo /srv/husika/scripts/restore.sh --from-offsite
+```
+
+Fetch and check one without touching anything live, with no downtime:
+
+```bash
+sudo /srv/husika/scripts/restore.sh --dry-run --from-offsite husika_20261211_020001.db
+```
+
+This downloads the DB and rebuilds its uploads snapshot from the manifest
+into `backups/offsite-restore_<TS>/`, checks that every listed file arrived,
+validates the DB and reports ratings with missing audio. Exit 0 means it is
+usable, 2 means it is usable but some ratings would have no audio, and 1
+means it can't be used. Drop `--dry-run` to restore it; from then on it is a
+normal restore (safety copy, swap, health wait). `offsite-restore_*` folders
+are pruned with the local backups after `BACKUP_KEEP_DAYS`.
+
+`--dry-run` also works on a local backup file.
 
 ### Older backups without uploads
 
@@ -136,10 +325,11 @@ opens the DB read-only and leaves no files behind.
 0 2 * * * root DEPLOY_DIR=/srv/husika /srv/husika/scripts/backup.sh >> /var/log/husika-backup.log 2>&1
 ```
 
-The uploads backup runs inside `backup.sh`, so this cron line did not change
-and an existing install needs no action. Settings such as `BACKUP_KEEP_DAYS`,
-`CONTAINER` and `DB_PATH` are read from `/srv/husika/.env` on every run, so
-changing them needs no reinstall either.
+The uploads backup and the off-server copy run inside `backup.sh`, so this
+cron line has not changed. Settings such as `BACKUP_KEEP_DAYS`, `CONTAINER`,
+`DB_PATH`, `OFFSITE_*`, `RCLONE_CONFIG` and `HEALTHCHECK_URL` are read from
+`/srv/husika/.env` on every run, so changing them needs no reinstall. None of
+them is put on the cron line.
 
 **If the cron line itself changes** (the schedule, the script path, the log
 path or a variable set on it), re-run the installer on the server, as root,
@@ -151,4 +341,7 @@ sudo /srv/husika/scripts/install-cron.sh
 cat /etc/cron.d/husika-backup   # confirm the new line
 ```
 
-Logs go to `/var/log/husika-backup.log`.
+Logs go to `/var/log/husika-backup.log` (mode 640, root). The installer also
+writes `/etc/logrotate.d/husika-backup`, which rotates it weekly and keeps 12
+compressed weeks. The log contains backup paths and the remote name, never
+credentials or the ping URL.
