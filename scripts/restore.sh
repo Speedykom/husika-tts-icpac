@@ -17,12 +17,25 @@ env_value() {
 DB_PATH=${DB_PATH:-$(env_value DB_PATH)}
 DB_PATH=${DB_PATH:-/app/data/husika.db}
 LIVE_DB=$DEPLOY_DIR/data/$(basename "$DB_PATH")
+# Uploaded audio (ratings.audio_file = uploads/<name>), see backup.sh.
+LIVE_UPLOADS=$DEPLOY_DIR/data/uploads
+UPLOADS_TMP=$LIVE_UPLOADS.restore-tmp
+UPLOADS_OLD=$LIVE_UPLOADS.pre-restore
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 if [ -z "${1:-}" ]; then
   echo "Usage: $0 <backup_file>"
   echo ""
-  echo "Available backups:"
-  ls -lht "$BACKUP_DIR"/husika_*.db 2>/dev/null || echo "  No backups found in $BACKUP_DIR"
+  echo "Available backups (+uploads: an uploads snapshot is restored with it):"
+  found=0
+  for f in "$BACKUP_DIR"/husika_*.db; do
+    [ -f "$f" ] || continue
+    found=1
+    snap=${f%.db}
+    snap=$BACKUP_DIR/uploads_${snap##*/husika_}
+    if [ -d "$snap" ]; then echo "  $f  +uploads"; else echo "  $f"; fi
+  done
+  [ "$found" = 1 ] || echo "  No backups found in $BACKUP_DIR"
   exit 1
 fi
 
@@ -69,7 +82,63 @@ if ! validate_sqlite "$CHECK_DIR/check.db"; then
   exit 1
 fi
 
+# Find the uploads snapshot that belongs to this backup: uploads_<TS>/ for
+# husika_<TS>.db (made by the same backup.sh run), or uploads/ inside a
+# pre-restore_* folder when undoing a restore. Older backups have none: then
+# only the DB is restored and data/uploads is left exactly as it is.
+UPLOADS_SNAPSHOT=""
+backup_name=$(basename "$BACKUP_FILE")
+backup_parent=$(dirname "$BACKUP_FILE")
+case $(basename "$backup_parent") in
+  pre-restore_*) candidate=$backup_parent/uploads ;;
+  *)
+    case $backup_name in
+      husika_*.db)
+        candidate=${backup_name#husika_}
+        candidate=$backup_parent/uploads_${candidate%.db}
+        ;;
+      *) candidate="" ;;
+    esac
+    ;;
+esac
+if [ -n "$candidate" ] && [ -d "$candidate" ]; then
+  UPLOADS_SNAPSHOT=$candidate
+fi
+
+if [ -n "$UPLOADS_SNAPSHOT" ] && ! command -v rsync >/dev/null 2>&1; then
+  echo "ERROR: rsync is needed to restore $UPLOADS_SNAPSHOT (apt-get install rsync)."
+  exit 1
+fi
+# A leftover uploads.pre-restore means an earlier restore was interrupted
+# between its two renames: it may be the only copy of the live uploads, so
+# never delete it automatically.
+if [ -n "$UPLOADS_SNAPSHOT" ] && [ -e "$UPLOADS_OLD" ]; then
+  echo "ERROR: $UPLOADS_OLD exists, left by an interrupted restore."
+  echo "Check it, move it back to $LIVE_UPLOADS or delete it, then retry."
+  exit 1
+fi
+
+# Report ratings whose audio file will be missing after the restore. Missing
+# files are not fatal (they may predate uploads backups), so only warn, and do
+# it before any downtime so the operator can still cancel.
+if command -v python3 >/dev/null 2>&1; then
+  if [ -n "$UPLOADS_SNAPSHOT" ]; then
+    mkdir -p "$CHECK_DIR/data"
+    ln -s "$(cd "$UPLOADS_SNAPSHOT" && pwd)" "$CHECK_DIR/data/uploads"
+    check_data_dir=$CHECK_DIR/data
+  else
+    check_data_dir=$DEPLOY_DIR/data
+  fi
+  python3 "$SCRIPT_DIR/check_uploads.py" "$CHECK_DIR/check.db" "$check_data_dir" ||
+    echo "WARNING: the ratings above will have no audio file after this restore."
+fi
+
 echo "Restoring from: $BACKUP_FILE"
+if [ -n "$UPLOADS_SNAPSHOT" ]; then
+  echo "Uploads from:   $UPLOADS_SNAPSHOT (replaces $LIVE_UPLOADS)"
+else
+  echo "No uploads snapshot for this backup: $LIVE_UPLOADS is left unchanged."
+fi
 echo "This will restart the app. Press Ctrl+C within 5 seconds to cancel."
 sleep 5
 
@@ -84,10 +153,22 @@ docker compose -f "$DEPLOY_DIR/docker-compose.yml" down
 # that exist; any copy that does fail (e.g. a full disk) aborts the restore
 # before the live DB is touched, and the stack is brought back up on it.
 RESTORE_TMP=$LIVE_DB.restore-tmp
+# Set once the live uploads dir has been swapped out (see below), so a later
+# failure can put it back.
+UPLOADS_SWAPPED=0
+HAD_LIVE_UPLOADS=0
 abort_restore() {
   echo "ERROR: $1 — aborting."
-  echo "The live database was not modified. Restarting the stack on it."
   rm -f "$RESTORE_TMP"
+  rm -rf "$UPLOADS_TMP"
+  if [ "$UPLOADS_SWAPPED" = 1 ]; then
+    rm -rf "$LIVE_UPLOADS"
+    if [ "$HAD_LIVE_UPLOADS" = 1 ]; then
+      mv "$UPLOADS_OLD" "$LIVE_UPLOADS" ||
+        echo "ERROR: could not move $UPLOADS_OLD back to $LIVE_UPLOADS; do it by hand."
+    fi
+  fi
+  echo "The live database and uploads were not modified. Restarting the stack on them."
   docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
   exit 1
 }
@@ -109,12 +190,44 @@ fi
 cp "$BACKUP_FILE" "$RESTORE_TMP" ||
   abort_restore "could not copy $BACKUP_FILE to $RESTORE_TMP"
 
+if [ -n "$UPLOADS_SNAPSHOT" ]; then
+  # Full copies, not hard links: the safety copy and the restored tree must not
+  # share files with the snapshot or with each other. Both copies are made
+  # before anything live changes, so running out of disk here aborts cleanly.
+  if [ -d "$LIVE_UPLOADS" ]; then
+    HAD_LIVE_UPLOADS=1
+    SAFETY_DIR=${SAFETY_DIR:-$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)}
+    mkdir -p "$SAFETY_DIR" ||
+      abort_restore "could not create $SAFETY_DIR"
+    rsync -a "$LIVE_UPLOADS"/ "$SAFETY_DIR"/uploads/ ||
+      abort_restore "could not save the current uploads to $SAFETY_DIR/uploads"
+    echo "Previous uploads saved to: $SAFETY_DIR/uploads"
+  fi
+  rm -rf "$UPLOADS_TMP"
+  rsync -a "$UPLOADS_SNAPSHOT"/ "$UPLOADS_TMP"/ ||
+    abort_restore "could not copy $UPLOADS_SNAPSHOT to $UPLOADS_TMP"
+
+  # Swap the staged uploads in with two renames inside data/. Done before the
+  # DB swap because it is the easier one to roll back if the DB swap fails.
+  if [ "$HAD_LIVE_UPLOADS" = 1 ]; then
+    mv "$LIVE_UPLOADS" "$UPLOADS_OLD" ||
+      abort_restore "could not move $LIVE_UPLOADS aside"
+  fi
+  UPLOADS_SWAPPED=1
+  mv "$UPLOADS_TMP" "$LIVE_UPLOADS" ||
+    abort_restore "could not move $UPLOADS_TMP into place"
+fi
+
 # The app runs SQLite in WAL mode. A -wal/-shm left by the old DB (e.g. after an
 # unclean shutdown) would be replayed on top of the restored file and corrupt
 # it, so remove them only now, right before swapping the file in.
 rm -f "$LIVE_DB"-wal "$LIVE_DB"-shm
 mv "$RESTORE_TMP" "$LIVE_DB" ||
   abort_restore "could not move $RESTORE_TMP into place"
+# Both swaps succeeded; the old uploads are kept in $SAFETY_DIR/uploads.
+UPLOADS_SWAPPED=0
+rm -rf "$UPLOADS_OLD" ||
+  echo "WARNING: could not remove $UPLOADS_OLD; delete it before the next restore."
 docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
 
 # `up -d` returns as soon as containers start, not once the app is serving.
