@@ -1,0 +1,16 @@
+#!/bin/bash
+# Test stub for curl, as backup.sh calls it: `curl ... -K - --data-raw BODY`
+# with `url = "..."` on stdin. Appends "URL<TAB>BODY" to $CURL_LOG and logs the
+# argv to $STUB_LOG. Exits 7 (couldn't connect) when $FAIL_CURL is set.
+echo "curl $*" >>"$STUB_LOG"
+body=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --data-raw) body=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+url=$(sed -n 's/^url = "\(.*\)"$/\1/p')
+printf '%s\t%s\n' "$url" "$body" >>"$CURL_LOG"
+[ -z "${FAIL_CURL:-}" ] || exit 7
+exit 0
