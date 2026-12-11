@@ -463,8 +463,8 @@ async def submit_rating(
     request: RatingRequest,
     _auth: None = Depends(_require_any_auth),
 ) -> RatingResponse:
-    """Create or update a quality rating for a synthesized phrase."""
-    record = ratings_store.upsert(
+    """Record a quality rating for a synthesized phrase (history is kept)."""
+    record = ratings_store.add(
         reviewer=request.reviewer,
         language=request.language,
         phrase=request.phrase,
@@ -484,6 +484,7 @@ async def submit_rating(
         },
     )
     return RatingResponse(
+        id=record["id"],
         reviewer=record["reviewer"],
         language=record["language"],
         phrase=record["phrase"],
@@ -510,6 +511,7 @@ async def get_ratings(
     rows = ratings_store.query(language=language, reviewer=reviewer, phrase=phrase)
     return [
         RatingResponse(
+            id=r["id"],
             reviewer=r["reviewer"],
             language=r["language"],
             phrase=r["phrase"],
