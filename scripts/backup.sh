@@ -34,9 +34,14 @@ BACKUP_FILE=$BACKUP_DIR/husika_$TIMESTAMP.db
 TMP_DB=$DATA_DIR/backup_tmp.db
 HOST_DB_PATH=$DATA_DIR/$DB_NAME
 CONTAINER_TMP_DB=$(dirname "$DB_PATH")/backup_tmp.db
+# /upload-audio writes to /app/data/uploads, i.e. ./data/uploads on the host.
+# The uploads snapshot shares this run's timestamp so it pairs with the DB backup.
+UPLOADS_DIR=$DATA_DIR/uploads
+UPLOADS_SNAPSHOT=$BACKUP_DIR/uploads_$TIMESTAMP
+UPLOADS_PARTIAL=$UPLOADS_SNAPSHOT.partial
 
 # Ensure a stale temp copy is never left behind if the backup fails partway.
-trap 'rm -f "$TMP_DB"' EXIT
+trap 'rm -f "$TMP_DB"; rm -rf "$UPLOADS_PARTIAL"' EXIT
 
 mkdir -p "$BACKUP_DIR"
 
@@ -59,6 +64,68 @@ mv "$TMP_DB" "$BACKUP_FILE"
 
 echo "[$(date)] Backup saved: $BACKUP_FILE"
 
-# Remove backups older than KEEP_DAYS
+# Snapshot data/uploads next to the DB backup. Runs after the DB copy on
+# purpose: a rating only points at an upload once that upload has been fully
+# written, so every ratings.audio_file in the DB backup is already on disk here.
+#
+# rsync --link-dest hard-links files that are unchanged since the previous
+# snapshot instead of copying them. Uploads are write-once (timestamped names,
+# never edited), so a night with no new uploads costs only directory entries,
+# yet every snapshot is a complete tree and any of them can be deleted on its
+# own. rsync writes into a .partial dir that is only renamed on success, so a
+# half-written snapshot is never picked up by restore.sh or as a link target.
+snapshot_uploads() {
+  if ! command -v rsync >/dev/null 2>&1; then
+    echo "ERROR: rsync is not installed (apt-get install rsync)"
+    return 1
+  fi
+  # Leftovers from an earlier run that was killed mid-copy.
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*.partial' \
+    -exec rm -rf {} + || return 1
+
+  local prev
+  prev=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+    ! -name '*.partial' | sort | tail -n 1)
+
+  mkdir -p "$UPLOADS_PARTIAL" || return 1
+  if [ ! -d "$UPLOADS_DIR" ]; then
+    # Nothing uploaded yet: an empty snapshot still records that state.
+    echo "[$(date)] No uploads dir at $UPLOADS_DIR; saving an empty snapshot"
+  elif [ -n "$prev" ]; then
+    # --link-dest resolves relative paths against the destination, so pass it
+    # absolute (DEPLOY_DIR may be relative when testing locally).
+    prev=$(cd "$prev" && pwd) || return 1
+    rsync -a --link-dest="$prev" "$UPLOADS_DIR"/ "$UPLOADS_PARTIAL"/ || return 1
+  else
+    rsync -a "$UPLOADS_DIR"/ "$UPLOADS_PARTIAL"/ || return 1
+  fi
+
+  mv "$UPLOADS_PARTIAL" "$UPLOADS_SNAPSHOT" || return 1
+  # rsync -a copied the source dir's mtime, which is the time of the last
+  # upload and may be weeks old. Give the snapshot its DB backup's mtime so the
+  # pair ages, and is pruned, together.
+  touch -r "$BACKUP_FILE" "$UPLOADS_SNAPSHOT" || return 1
+  echo "[$(date)] Uploads snapshot saved: $UPLOADS_SNAPSHOT"
+}
+
+if ! snapshot_uploads; then
+  echo "[$(date)] ERROR: uploads snapshot failed. The DB backup $BACKUP_FILE was kept."
+  echo "Skipping pruning so the last good uploads snapshot is not deleted."
+  exit 1
+fi
+
+# Remove backups older than KEEP_DAYS: DB files and their uploads snapshots.
 find "$BACKUP_DIR" -name "husika_*.db" -mtime +"$KEEP_DAYS" -delete
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+  -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+
+# Safety copies made by restore.sh (pre-restore_*) follow the same retention,
+# except the newest one is always kept, however old, so the last restore can
+# still be undone.
+newest_safety=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \
+  -name 'pre-restore_*' | sort | tail -n 1)
+if [ -n "$newest_safety" ]; then
+  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
+    ! -name "$(basename "$newest_safety")" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+fi
 echo "[$(date)] Cleaned up backups older than $KEEP_DAYS days"
