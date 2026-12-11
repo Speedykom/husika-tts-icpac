@@ -1,6 +1,6 @@
 """Shared SQLite database for Husika TTS.
 
-All persistent application state (users, ratings) lives in a single SQLite
+All persistent application state (users, ratings, logs) lives in a single SQLite
 file so that backups, migrations, and inspection are trivial.
 
 The module-level singleton `_db` is imported by the store modules. Override
@@ -11,6 +11,7 @@ import logging
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -48,7 +49,22 @@ CREATE INDEX IF NOT EXISTS idx_ratings_lookup
     ON ratings (reviewer, language, phrase);
 """
 
-_SCHEMA = _USERS_TABLE + _RATINGS_TABLE
+_LOGS_TABLE = """\
+CREATE TABLE IF NOT EXISTS logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp  TEXT NOT NULL,
+    level      TEXT NOT NULL,
+    logger     TEXT NOT NULL,
+    event      TEXT,
+    message    TEXT NOT NULL,
+    fields     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs (timestamp);
+CREATE INDEX IF NOT EXISTS idx_logs_event ON logs (event);
+"""
+
+_SCHEMA = _USERS_TABLE + _RATINGS_TABLE + _LOGS_TABLE
 
 
 def _resolve_db_path() -> Path:
@@ -111,6 +127,24 @@ class Database:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def prune_logs(self, retention_days: int) -> int:
+        """Delete `logs` rows older than ``retention_days`` and return the
+        number removed.
+
+        Keeps the shared database bounded so log volume doesn't grow forever.
+        Timestamps are stored as ISO-8601 UTC strings, which sort
+        lexicographically, so a string comparison on the indexed `timestamp`
+        column is correct. A non-positive ``retention_days`` is a no-op.
+        """
+        if retention_days <= 0:
+            return 0
+        cutoff = (
+            datetime.now(tz=timezone.utc) - timedelta(days=retention_days)
+        ).isoformat()
+        with self.connect() as conn:
+            cursor = conn.execute("DELETE FROM logs WHERE timestamp < ?", (cutoff,))
+            return cursor.rowcount
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
