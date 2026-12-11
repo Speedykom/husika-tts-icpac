@@ -23,6 +23,16 @@ DB_PATH=${DB_PATH:-$(env_value DB_PATH)}
 DB_PATH=${DB_PATH:-/app/data/husika.db}
 KEEP_DAYS=${BACKUP_KEEP_DAYS:-$(env_value BACKUP_KEEP_DAYS)}
 KEEP_DAYS=${KEEP_DAYS:-7}
+# Dead-man's switch (healthchecks.io-style ping URL, hosted or self-hosted).
+# Every run pings <url>/start, then <url> on success or <url>/fail on failure;
+# a run that never pings success (cron, host or script down) alerts from the
+# checker's side once the check's period + grace time pass.
+HEALTHCHECK_URL=${HEALTHCHECK_URL:-$(env_value HEALTHCHECK_URL)}
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=scripts/offsite_lib.sh
+. "$SCRIPT_DIR/offsite_lib.sh"
+offsite_load_config
 
 # Host-side paths. ./data is bind-mounted to the container's data dir, so the
 # live DB and the temp copy the container writes both appear under ./data.
@@ -40,8 +50,42 @@ UPLOADS_DIR=$DATA_DIR/uploads
 UPLOADS_SNAPSHOT=$BACKUP_DIR/uploads_$TIMESTAMP
 UPLOADS_PARTIAL=$UPLOADS_SNAPSHOT.partial
 
-# Ensure a stale temp copy is never left behind if the backup fails partway.
-trap 'rm -f "$TMP_DB"; rm -rf "$UPLOADS_PARTIAL"' EXIT
+MANIFEST=""
+
+# hc_ping <suffix> <message>: ping HEALTHCHECK_URL<suffix> with a short body.
+# The URL is passed to curl on stdin (-K -), so it is never on a command line
+# that ps shows, and curl's own errors are dropped so it never reaches the log.
+# The body is a fixed status line: no paths, URLs, keys or log excerpts. A
+# failed ping is logged but never fails the backup itself.
+hc_ping() {
+  [ -n "$HEALTHCHECK_URL" ] || return 0
+  if ! printf 'url = "%s"\n' "${HEALTHCHECK_URL%/}$1" |
+    curl -fsS -m 10 --retry 3 -o /dev/null -K - --data-raw "$2" 2>/dev/null; then
+    echo "[$(date)] WARNING: health check ping${1:+ ($1)} failed; check HEALTHCHECK_URL and the network."
+  fi
+}
+
+# Steps that failed in this run, for the alert body.
+FAILED=""
+STEP=db-backup
+on_exit() {
+  local rc=$?
+  # Ensure a stale temp copy is never left behind if the backup fails partway.
+  rm -f "$TMP_DB"
+  rm -rf "$UPLOADS_PARTIAL"
+  [ -z "$MANIFEST" ] || rm -f "$MANIFEST"
+  if [ "$rc" = 0 ]; then
+    hc_ping "" "husika backup OK on $(hostname)"
+  else
+    hc_ping /fail "husika backup FAILED (exit $rc, step: ${FAILED:-$STEP}) on $(hostname). See /var/log/husika-backup.log."
+  fi
+}
+trap on_exit EXIT
+
+if [ -z "$HEALTHCHECK_URL" ]; then
+  echo "[$(date)] WARNING: HEALTHCHECK_URL is not set; failed or missed backups will not alert."
+fi
+hc_ping /start "husika backup started on $(hostname)"
 
 mkdir -p "$BACKUP_DIR"
 
@@ -108,15 +152,60 @@ snapshot_uploads() {
   echo "[$(date)] Uploads snapshot saved: $UPLOADS_SNAPSHOT"
 }
 
+# Copy this run off the server: uploads first (new pool files, then the
+# run's manifest), the DB file last, so a db/ entry only appears once
+# everything it needs is there. rclone verifies each upload's checksum.
+offsite_upload() {
+  offsite_check "$KEEP_DAYS" || return 1
+  if [ -d "$UPLOADS_SNAPSHOT" ]; then
+    MANIFEST=$(mktemp) || return 1
+    (cd "$UPLOADS_SNAPSHOT" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) \
+      >"$MANIFEST" || return 1
+    rclone copy --retries 3 "$UPLOADS_SNAPSHOT" "$OFFSITE_REMOTE/uploads" || return 1
+    rclone copyto --retries 3 "$MANIFEST" \
+      "$OFFSITE_REMOTE/manifests/uploads_$TIMESTAMP.txt" || return 1
+  fi
+  rclone copyto --retries 3 "$BACKUP_FILE" \
+    "$OFFSITE_REMOTE/db/$(basename "$BACKUP_FILE")" || return 1
+  echo "[$(date)] Off-server copy saved: $OFFSITE_REMOTE/db/$(basename "$BACKUP_FILE")"
+}
+
+# Prune off-server DB files and manifests by their age (rclone keeps each
+# file's original mtime). The uploads pool is not pruned: kept DB files still
+# point into it, and it only grows by what data/uploads grows.
+offsite_prune() {
+  rclone delete --min-age "${OFFSITE_KEEP_DAYS}d" --include 'husika_*.db' \
+    "$OFFSITE_REMOTE/db" || return 1
+  rclone delete --min-age "${OFFSITE_KEEP_DAYS}d" --include 'uploads_*.txt' \
+    "$OFFSITE_REMOTE/manifests" || return 1
+  echo "[$(date)] Cleaned up off-server backups older than $OFFSITE_KEEP_DAYS days"
+}
+
+STEP=uploads-snapshot
 if ! snapshot_uploads; then
   echo "[$(date)] ERROR: uploads snapshot failed. The DB backup $BACKUP_FILE was kept."
-  echo "Skipping pruning so the last good uploads snapshot is not deleted."
+  FAILED=uploads-snapshot
+fi
+
+# Runs even when the uploads snapshot failed, so the DB still leaves the server.
+STEP=offsite-upload
+if ! offsite_upload; then
+  echo "[$(date)] ERROR: off-server copy failed. The local backup $BACKUP_FILE was kept."
+  FAILED="${FAILED:+$FAILED,}offsite-upload"
+fi
+
+if [ -n "$FAILED" ]; then
+  # Local backups are not pruned until they are safely off the server, and the
+  # last good uploads snapshot is never deleted after a failed one.
+  echo "Skipping pruning so no backup is deleted before a good one replaces it."
   exit 1
 fi
 
-# Remove backups older than KEEP_DAYS: DB files and their uploads snapshots.
-find "$BACKUP_DIR" -name "husika_*.db" -mtime +"$KEEP_DAYS" -delete
-find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+STEP=local-prune
+# Remove backups older than KEEP_DAYS: DB files and their uploads snapshots,
+# plus downloads left by restore.sh --from-offsite.
+find "$BACKUP_DIR" -name "husika_*.db" ! -path '*/offsite-restore_*' -mtime +"$KEEP_DAYS" -delete
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \( -name 'uploads_*' -o -name 'offsite-restore_*' \) \
   -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # Safety copies made by restore.sh (pre-restore_*) follow the same retention,
@@ -129,3 +218,6 @@ if [ -n "$newest_safety" ]; then
     ! -name "$(basename "$newest_safety")" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 fi
 echo "[$(date)] Cleaned up backups older than $KEEP_DAYS days"
+
+STEP=offsite-prune
+offsite_prune
