@@ -83,29 +83,38 @@ docker compose -f "$DEPLOY_DIR/docker-compose.yml" down
 # The sidecars are usually absent after a clean `down`, so copy only the ones
 # that exist; any copy that does fail (e.g. a full disk) aborts the restore
 # before the live DB is touched, and the stack is brought back up on it.
-abort_safety_copy() {
-  echo "ERROR: could not save the current database to $SAFETY_DIR — aborting."
+RESTORE_TMP=$LIVE_DB.restore-tmp
+abort_restore() {
+  echo "ERROR: $1 — aborting."
   echo "The live database was not modified. Restarting the stack on it."
+  rm -f "$RESTORE_TMP"
   docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
   exit 1
 }
 if [ -f "$LIVE_DB" ]; then
   SAFETY_DIR=$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)
-  mkdir -p "$SAFETY_DIR" || abort_safety_copy
-  cp -p "$LIVE_DB" "$SAFETY_DIR"/ || abort_safety_copy
+  mkdir -p "$SAFETY_DIR" ||
+    abort_restore "could not create $SAFETY_DIR"
+  cp -p "$LIVE_DB" "$SAFETY_DIR"/ ||
+    abort_restore "could not save the current database to $SAFETY_DIR"
   for sidecar in "$LIVE_DB"-wal "$LIVE_DB"-shm; do
     if [ -f "$sidecar" ]; then
-      cp -p "$sidecar" "$SAFETY_DIR"/ || abort_safety_copy
+      cp -p "$sidecar" "$SAFETY_DIR"/ ||
+        abort_restore "could not save $sidecar to $SAFETY_DIR"
     fi
   done
   echo "Previous database saved to: $SAFETY_DIR"
 fi
 
+cp "$BACKUP_FILE" "$RESTORE_TMP" ||
+  abort_restore "could not copy $BACKUP_FILE to $RESTORE_TMP"
+
 # The app runs SQLite in WAL mode. A -wal/-shm left by the old DB (e.g. after an
 # unclean shutdown) would be replayed on top of the restored file and corrupt
-# it, so remove them before swapping the file in.
+# it, so remove them only now, right before swapping the file in.
 rm -f "$LIVE_DB"-wal "$LIVE_DB"-shm
-cp "$BACKUP_FILE" "$LIVE_DB"
+mv "$RESTORE_TMP" "$LIVE_DB" ||
+  abort_restore "could not move $RESTORE_TMP into place"
 docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
 
 # `up -d` returns as soon as containers start, not once the app is serving.
