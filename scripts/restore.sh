@@ -80,10 +80,24 @@ docker compose -f "$DEPLOY_DIR/docker-compose.yml" down
 
 # Keep the current DB (plus any WAL/SHM sidecars) so a mistaken restore can be
 # undone. Named outside the husika_*.db pattern so backup.sh never prunes it.
+# The sidecars are usually absent after a clean `down`, so copy only the ones
+# that exist; any copy that does fail (e.g. a full disk) aborts the restore
+# before the live DB is touched, and the stack is brought back up on it.
+abort_safety_copy() {
+  echo "ERROR: could not save the current database to $SAFETY_DIR — aborting."
+  echo "The live database was not modified. Restarting the stack on it."
+  docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
+  exit 1
+}
 if [ -f "$LIVE_DB" ]; then
   SAFETY_DIR=$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)
-  mkdir -p "$SAFETY_DIR"
-  cp -p "$LIVE_DB" "$LIVE_DB"-wal "$LIVE_DB"-shm "$SAFETY_DIR"/ 2>/dev/null || true
+  mkdir -p "$SAFETY_DIR" || abort_safety_copy
+  cp -p "$LIVE_DB" "$SAFETY_DIR"/ || abort_safety_copy
+  for sidecar in "$LIVE_DB"-wal "$LIVE_DB"-shm; do
+    if [ -f "$sidecar" ]; then
+      cp -p "$sidecar" "$SAFETY_DIR"/ || abort_safety_copy
+    fi
+  done
   echo "Previous database saved to: $SAFETY_DIR"
 fi
 
