@@ -23,8 +23,105 @@ UPLOADS_TMP=$LIVE_UPLOADS.restore-tmp
 UPLOADS_OLD=$LIVE_UPLOADS.pre-restore
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
+usage() {
+  echo "Usage: $0 [--dry-run] <backup_file>"
+  echo "       $0 [--dry-run] --from-offsite <husika_YYYYMMDD_HHMMSS.db>"
+  echo ""
+  echo "  --from-offsite  download the backup (and its uploads) from OFFSITE_REMOTE"
+  echo "                  into $BACKUP_DIR/offsite-restore_<TS>/ and restore that."
+  echo "                  Without a name, lists the off-server backups."
+  echo "  --dry-run       fetch and validate only: check the DB and the audio files,"
+  echo "                  then stop. No downtime and nothing live is changed."
+}
+
+FROM_OFFSITE=0
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --from-offsite) FROM_OFFSITE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "ERROR: unknown option $1"; usage; exit 1 ;;
+    *) break ;;
+  esac
+done
+
+if [ "$FROM_OFFSITE" = 1 ]; then
+  # shellcheck source=scripts/offsite_lib.sh
+  . "$SCRIPT_DIR/offsite_lib.sh"
+  offsite_load_config
+  offsite_check "" || exit 1  # no retention check when restoring
+
+  if [ -z "${1:-}" ]; then
+    usage
+    echo ""
+    echo "Off-server backups in $OFFSITE_REMOTE (+uploads: an uploads snapshot is restored with it):"
+    dbs=$(rclone lsf --files-only --include 'husika_*.db' "$OFFSITE_REMOTE/db" 2>/dev/null | LC_ALL=C sort) || dbs=""
+    manifests=$(rclone lsf --files-only --include 'uploads_*.txt' "$OFFSITE_REMOTE/manifests" 2>/dev/null) || manifests=""
+    if [ -z "$dbs" ]; then
+      echo "  No backups found (or $OFFSITE_REMOTE/db could not be listed)"
+    fi
+    for f in $dbs; do
+      ts=${f#husika_}; ts=${ts%.db}
+      if printf '%s\n' "$manifests" | grep -qFx "uploads_$ts.txt"; then
+        echo "  $f  +uploads"
+      else
+        echo "  $f"
+      fi
+    done
+    exit 1
+  fi
+
+  name=$(basename "$1")
+  if ! printf '%s\n' "$name" | grep -Eqx 'husika_[0-9]{8}_[0-9]{6}\.db'; then
+    echo "ERROR: expected a name like husika_20261211_020001.db, got '$name'."
+    exit 1
+  fi
+  ts=${name#husika_}; ts=${ts%.db}
+  FETCH_DIR=$BACKUP_DIR/offsite-restore_$(date +%Y%m%d_%H%M%S)
+
+  # Download into backups/offsite-restore_<now>/ with the same names backup.sh
+  # uses, so the normal pairing below finds uploads_<TS>/ next to the DB.
+  fetch_offsite() {
+    mkdir -p "$FETCH_DIR" || return 1
+    echo "Downloading $OFFSITE_REMOTE/db/$name ..."
+    rclone copyto --retries 3 "$OFFSITE_REMOTE/db/$name" "$FETCH_DIR/$name" || return 1
+    if ! rclone lsf --files-only --include "uploads_$ts.txt" "$OFFSITE_REMOTE/manifests" |
+      grep -qFx "uploads_$ts.txt"; then
+      echo "No uploads manifest for this backup off the server: only the DB will be restored."
+      return 0
+    fi
+    rclone copyto --retries 3 "$OFFSITE_REMOTE/manifests/uploads_$ts.txt" \
+      "$FETCH_DIR/uploads_$ts.txt" || return 1
+    mkdir -p "$FETCH_DIR/uploads_$ts" || return 1
+    echo "Downloading $(wc -l <"$FETCH_DIR/uploads_$ts.txt" | tr -d ' ') upload file(s) ..."
+    rclone copy --retries 3 --no-traverse --files-from "$FETCH_DIR/uploads_$ts.txt" \
+      "$OFFSITE_REMOTE/uploads" "$FETCH_DIR/uploads_$ts" || return 1
+    # rclone skips names it can't find, so check that every listed file arrived.
+    local missing=0 f
+    while IFS= read -r f; do
+      [ -z "$f" ] || [ -f "$FETCH_DIR/uploads_$ts/$f" ] || {
+        echo "  missing off the server: uploads/$f"
+        missing=$((missing + 1))
+      }
+    done <"$FETCH_DIR/uploads_$ts.txt"
+    if [ "$missing" != 0 ]; then
+      echo "ERROR: $missing file(s) listed in uploads_$ts.txt are not in $OFFSITE_REMOTE/uploads."
+      return 1
+    fi
+  }
+  if ! fetch_offsite; then
+    echo "ERROR: download from $OFFSITE_REMOTE failed; nothing live was changed."
+    rm -rf "$FETCH_DIR"
+    exit 1
+  fi
+  echo "Downloaded to: $FETCH_DIR"
+  set -- "$FETCH_DIR/$name"
+fi
+
 if [ -z "${1:-}" ]; then
-  echo "Usage: $0 <backup_file>"
+  usage
   echo ""
   echo "Available backups (+uploads: an uploads snapshot is restored with it):"
   found=0
@@ -121,6 +218,7 @@ fi
 # Report ratings whose audio file will be missing after the restore. Missing
 # files are not fatal (they may predate uploads backups), so only warn, and do
 # it before any downtime so the operator can still cancel.
+AUDIO_OK=1
 if command -v python3 >/dev/null 2>&1; then
   if [ -n "$UPLOADS_SNAPSHOT" ]; then
     mkdir -p "$CHECK_DIR/data"
@@ -129,8 +227,23 @@ if command -v python3 >/dev/null 2>&1; then
   else
     check_data_dir=$DEPLOY_DIR/data
   fi
-  python3 "$SCRIPT_DIR/check_uploads.py" "$CHECK_DIR/check.db" "$check_data_dir" ||
+  if ! python3 "$SCRIPT_DIR/check_uploads.py" "$CHECK_DIR/check.db" "$check_data_dir"; then
     echo "WARNING: the ratings above will have no audio file after this restore."
+    AUDIO_OK=0
+  fi
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "Dry run: $BACKUP_FILE passed SQLite validation."
+  if [ -n "$UPLOADS_SNAPSHOT" ]; then
+    echo "Its uploads snapshot is $UPLOADS_SNAPSHOT ($(find "$UPLOADS_SNAPSHOT" -type f | wc -l | tr -d ' ') files)."
+  else
+    echo "It has no uploads snapshot."
+  fi
+  echo "Nothing live was changed. Run again without --dry-run to restore it."
+  # Exit 2 (not 1): the backup is usable, but some ratings would lose audio.
+  [ "$AUDIO_OK" = 1 ] || exit 2
+  exit 0
 fi
 
 echo "Restoring from: $BACKUP_FILE"
