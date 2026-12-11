@@ -1,0 +1,19 @@
+#!/bin/bash
+# Test stub for docker. `docker exec <container> <python> -c CODE` runs CODE on
+# the host with /app/data mapped to $DEPLOY_DIR/data (the bind mount), so
+# backup.sh's SQLite backup really runs. compose/inspect only log to $STUB_LOG
+# and report a healthy app.
+echo "docker $*" >> "$STUB_LOG"
+case $1 in
+  exec)
+    shift 3 # exec <container> <python>
+    [ "$1" = -c ] && shift
+    code=${1//\/app\/data/$DEPLOY_DIR/data}
+    exec python3 -c "$code"
+    ;;
+  compose)
+    case " $* " in *" ps "*) echo stub-cid ;; esac
+    ;;
+  inspect) echo healthy ;;
+esac
+exit 0

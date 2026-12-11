@@ -1,0 +1,9 @@
+#!/bin/bash
+# Test stub: fail when the first argument matches $FAIL_MV (a glob), else run
+# the real mv. Used to make restore.sh's final DB rename fail.
+# shellcheck disable=SC2053  # $FAIL_MV is a glob on purpose
+if [ -n "${FAIL_MV:-}" ] && [[ $1 == $FAIL_MV ]]; then
+  echo "stub mv: injected failure on $1" >&2
+  exit 1
+fi
+exec "$REAL_MV" "$@"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Test stub: skip restore.sh's 5 s cancel window and health-poll waits.
+exit 0

@@ -1,4 +1,4 @@
-.PHONY: help install dev-install run test lint format clean
+.PHONY: help install dev-install run test test-backup lint format clean
 
 help:
 	@echo "HUSIKA TTS — Sprint 1"
@@ -14,6 +14,7 @@ help:
 	@echo ""
 	@echo "Test:"
 	@echo "  make test          Run tests"
+	@echo "  make test-backup   Run backup/restore script tests + shellcheck"
 	@echo ""
 	@echo "Code quality:"
 	@echo "  make lint          Run linters"
@@ -31,6 +32,10 @@ run:
 
 test:
 	uv run pytest tests/ -v
+
+test-backup:
+	bash tests/backup/run.sh
+	shellcheck scripts/*.sh tests/backup/run.sh tests/backup/stubs/*
 
 lint:
 	uv run ruff check tts_service/ tests/

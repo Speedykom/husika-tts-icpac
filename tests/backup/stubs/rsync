@@ -1,0 +1,13 @@
+#!/bin/bash
+# Test stub: fail when any argument matches $FAIL_RSYNC (a glob), else run the
+# real rsync. Used to make a chosen uploads copy fail.
+if [ -n "${FAIL_RSYNC:-}" ]; then
+  for a in "$@"; do
+    # shellcheck disable=SC2053  # $FAIL_RSYNC is a glob on purpose
+    if [[ $a == $FAIL_RSYNC ]]; then
+      echo "stub rsync: injected failure on $a" >&2
+      exit 23
+    fi
+  done
+fi
+exec "$REAL_RSYNC" "$@"
