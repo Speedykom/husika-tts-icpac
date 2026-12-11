@@ -125,6 +125,7 @@ See [Language Support](#language-support) below for the full matrix.
 |--------|-------------|-----------|
 | **eSpeak NG** | Rule-based, runs locally via CLI | Fast (<100 ms), offline, no GPU |
 | **Meta MMS** | Neural model from HuggingFace (`facebook/mms-tts-*`) | 1200+ languages, better quality |
+| **Piper** | Neural ONNX voices, fast on CPU | Best quality for Swahili, Arabic, English, French |
 | **Custom VITS** | In-house fine-tuned neural voices | Low-resource languages with no off-the-shelf voice |
 
 ---
@@ -132,26 +133,33 @@ See [Language Support](#language-support) below for the full matrix.
 ## Folder Structure
 
 ```
-husika-tts/
+husika-tts-icpac/
 ├── tts_service/
 │   ├── api/
-│   │   ├── server.py          # FastAPI app, endpoints
-│   │   └── schemas.py         # Request/response models
+│   │   ├── server.py              # FastAPI app, endpoints, auth
+│   │   └── schemas.py             # Request/response models
+│   ├── auth/user_store.py         # Users, roles, bcrypt passwords
+│   ├── ratings/                   # Review history and recordings
+│   ├── db.py                      # SQLite access
+│   ├── logging_config.py          # Structured logs with retention
 │   └── engines/
-│       ├── base.py            # Abstract engine interface
-│       ├── espeak_engine.py   # eSpeak NG (subprocess)
-│       ├── mms_engine.py      # Meta MMS (HuggingFace)
-│       └── engine_router.py   # Language → engine routing
-├── web-ui/
-│   └── index.html             # Browser test UI
+│       ├── base.py                # Abstract engine interface
+│       ├── engine_router.py       # Language → engine routing and fallback
+│       ├── espeak_engine.py       # eSpeak NG (subprocess)
+│       ├── mms_engine.py          # Meta MMS (HuggingFace)
+│       ├── piper_engine.py        # Piper ONNX voices
+│       ├── coqui_vits_engine.py   # In-house Coqui VITS voices (tuv, kdj)
+│       └── *_vits_engine.py       # Turkana, Karamojong, Pokot, Toposa voices
+├── web-ui/index.html              # Review web app (/ui)
 ├── languages/
-│   └── languages.yaml         # Language config (single source of truth)
+│   ├── languages.yaml             # Language config (single source of truth)
+│   └── test_warnings.yaml         # 5 test warnings per language for reviews
+├── scripts/                       # Entrypoint, prewarm, API key, backup, restore, cron
+├── docs/                          # Backup/restore, workshop guide, slides
 ├── tests/
-│   └── test_tts_service.py
-├── pyproject.toml
-├── Makefile
-├── Dockerfile
-└── .env.example
+├── docker-compose.yml, Caddyfile, Dockerfile
+├── pyproject.toml, uv.lock
+└── Makefile
 ```
 
 ---
@@ -245,33 +253,33 @@ Returns `{"status": "ok"}`.
 
 ## Language Support
 
-| Language | Code | eSpeak NG | MMS | Custom VITS | Preferred |
-|----------|------|-----------|-----|-------------|-----------|
-| Swahili | `swa` | yes | yes | — | mms |
-| Amharic | `amh` | — | yes | — | mms |
-| Arabic | `ara` | yes | yes | — | mms |
-| Somali | `som` | — | yes | — | mms |
-| Oromo | `orm` | — | yes | — | mms |
-| Tigrinya | `tir` | yes | yes | — | mms |
-| Luganda | `lug` | — | yes | — | mms |
-| Kinyarwanda | `kin` | — | yes | — | mms |
-| Kirundi | `rn` | — | yes | — | mms |
-| Nuer | `nue` | — | yes | — | mms |
-| Dinka | `din` | — | yes | — | mms |
-| Turkana | `tuv` | — | — | yes | custom |
-| Turkana (open-data model, one voice) | `tuv-open` | — | — | yes | turkana_vits |
-| Turkana (collected-data model, 14 voices) | `tuv-col` | — | — | yes | turkana_vits |
-| Karamojong | `kdj` | — | — | yes | custom |
-| Karamojong (K05 voice) | `kdj-k05` | — | — | yes | karamojong_vits |
-| Toposa (clear voice) | `toq-clear` | — | — | yes | toposa_vits |
-| Toposa (natural voice) | `toq-natural` | — | — | yes | toposa_vits |
-| Toposa (five-speaker model) | `toq-5spk` | — | — | yes | toposa_vits |
-| Pokot | `pko` | — | yes | — | mms |
-| Pokot (P1, PK03 voice, kdj base) | `pko-p1` | — | — | yes | pokot_vits |
-| Pokot (P2, PK03 voice, kpz base) | `pko-p2` | — | — | yes | pokot_vits |
-| Pokot (P3, five-speaker model) | `pko-p3` | — | — | yes | pokot_vits |
-| English | `en` | yes | yes | — | espeak |
-| French | `fr` | yes | yes | — | espeak |
+| Language | Code | Piper | eSpeak NG | MMS | Custom VITS | Preferred |
+| ---------- | ------ | --- | ----------- | ----- | ------------- | ----------- |
+| Swahili | `swa` | yes | yes | yes | — | piper |
+| Amharic | `amh` | — | — | yes | — | mms |
+| Arabic | `ara` | yes | yes | yes | — | piper |
+| Somali | `som` | — | — | yes | — | mms |
+| Oromo | `orm` | — | — | yes | — | mms |
+| Tigrinya | `tir` | — | yes | yes | — | mms |
+| Luganda | `lug` | — | — | yes | — | mms |
+| Kinyarwanda | `kin` | — | — | yes | — | mms |
+| Kirundi | `rn` | — | — | yes | — | mms |
+| Nuer | `nue` | — | — | yes | — | mms |
+| Dinka | `din` | — | — | yes | — | mms |
+| Turkana | `tuv` | — | — | — | yes | custom |
+| Turkana (open-data model, one voice) | `tuv-open` | — | — | — | yes | turkana_vits |
+| Turkana (collected-data model, 14 voices) | `tuv-col` | — | — | — | yes | turkana_vits |
+| Karamojong | `kdj` | — | — | — | yes | custom |
+| Karamojong (K05 voice) | `kdj-k05` | — | — | — | yes | karamojong_vits |
+| Toposa (clear voice) | `toq-clear` | — | — | — | yes | toposa_vits |
+| Toposa (natural voice) | `toq-natural` | — | — | — | yes | toposa_vits |
+| Toposa (five-speaker model) | `toq-5spk` | — | — | — | yes | toposa_vits |
+| Pokot | `pko` | — | — | yes | — | mms |
+| Pokot (P1, PK03 voice, kdj base) | `pko-p1` | — | — | — | yes | pokot_vits |
+| Pokot (P2, PK03 voice, kpz base) | `pko-p2` | — | — | — | yes | pokot_vits |
+| Pokot (P3, five-speaker model) | `pko-p3` | — | — | — | yes | pokot_vits |
+| English | `en` | yes | yes | yes | — | piper |
+| French | `fr` | yes | yes | yes | — | piper |
 
 To add a language: add an entry to `languages/languages.yaml` and ensure an engine supports it (add a mapping in the relevant engine).
 
@@ -282,6 +290,16 @@ To add a language: add an entry to `languages/languages.yaml` and ensure an engi
 1. Create a class in `tts_service/engines/` that extends `TTSEngine` from `base.py`
 2. Implement `synthesize()`, `supports_language()`, and the `name` property
 3. Register it in `EngineRouter.__init__`
+
+---
+
+## Documentation and related repositories
+
+- [`docs/backup-restore.md`](docs/backup-restore.md): nightly backups, restore and retention
+- [`docs/workshop-test-warnings.md`](docs/workshop-test-warnings.md): the five test warnings per language used in native-speaker reviews
+- [`docs/slides/husika-progress-deck.md`](docs/slides/husika-progress-deck.md): progress update on the fine-tuned low-resource voices (November 2026)
+- `github.com/Speedykom/husika-tts-mobile`: reference mobile app with online cloud voices and offline Piper and eSpeak NG voices
+- `github.com/Speedykom/husika-tts-sandbox`: data preparation, fine-tuning and evaluation of the in-house voices
 
 ---
 
@@ -300,8 +318,8 @@ Development (BMZ)**.
   be preserved in derivative works is listed in [`NOTICE`](NOTICE).
 
 - **Mobile app:** The mobile application lives in a separate repository
-  (`github.com/Speedykom/husika-tts-mobile`) and is licensed under MIT;
-  see that repository's `LICENSE` file.
+  (`github.com/Speedykom/husika-tts-mobile`) and is licensed under the
+  Apache License 2.0; see that repository's `LICENSE` file.
 
 > **Disclaimer.** Views and opinions expressed are those of the authors only and
 > do not necessarily reflect those of the European Union, BMZ, GIZ, IGAD or ICPAC.
