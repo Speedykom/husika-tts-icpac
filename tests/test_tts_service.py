@@ -741,3 +741,41 @@ class TestRatingsHistory:
         # query returns newest-first, so the latest review leads
         assert [r["rating"] for r in rows] == [5, 2]
         assert rows[0]["comment"] == "second take"
+
+
+class TestRatingsMigration:
+    def test_legacy_composite_key_table_is_migrated(self, tmp_path):
+        """A pre-history DB (composite PK, no `id`) keeps every row, in
+        timestamp order, and a second start is a no-op."""
+        import sqlite3
+
+        from tts_service.db import Database
+
+        path = tmp_path / "legacy.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE ratings (
+                reviewer TEXT NOT NULL COLLATE NOCASE,
+                language TEXT NOT NULL COLLATE NOCASE,
+                phrase TEXT NOT NULL,
+                rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+                comment TEXT, timestamp TEXT NOT NULL, audio_file TEXT,
+                PRIMARY KEY (reviewer, language, phrase));
+            INSERT INTO ratings VALUES
+                ('ana','en','hello',3,'c','2026-01-02T00:00:00+00:00',NULL);
+            INSERT INTO ratings VALUES
+                ('bob','sw','habari',5,NULL,'2026-01-01T00:00:00+00:00','a.webm');
+            """
+        )
+        conn.close()
+
+        Database(path)
+        Database(path)  # second start is a no-op
+
+        conn = sqlite3.connect(path)
+        rows = conn.execute(
+            "SELECT id, reviewer, audio_file FROM ratings ORDER BY id"
+        ).fetchall()
+        conn.close()
+        assert rows == [(1, "bob", "a.webm"), (2, "ana", None)]

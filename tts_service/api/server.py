@@ -484,6 +484,7 @@ async def submit_rating(
         },
     )
     return RatingResponse(
+        id=record["id"],
         reviewer=record["reviewer"],
         language=record["language"],
         phrase=record["phrase"],
@@ -510,6 +511,7 @@ async def get_ratings(
     rows = ratings_store.query(language=language, reviewer=reviewer, phrase=phrase)
     return [
         RatingResponse(
+            id=r["id"],
             reviewer=r["reviewer"],
             language=r["language"],
             phrase=r["phrase"],

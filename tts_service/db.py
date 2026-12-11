@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS users (
 # Ratings are append-only history: every submission is a new row, so a reviewer
 # can rate the same phrase multiple times without overwriting earlier reviews.
 # The index speeds up the "latest review for this reviewer/language/phrase"
-# lookup used to pre-fill the UI.
+# lookup the UI uses to show the reviewer's previous rating as a read-only
+# history line.
 _RATINGS_TABLE = """\
 CREATE TABLE IF NOT EXISTS ratings (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

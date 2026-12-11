@@ -32,7 +32,7 @@ class TTSResponse(BaseModel):
 
 
 class RatingRequest(BaseModel):
-    """Request body for POST /ratings — create or update a rating."""
+    """Request body for POST /ratings — add a new rating (earlier ones are kept)."""
 
     reviewer: str = Field(
         ..., min_length=1, max_length=100, description="Reviewer name or ID"
@@ -55,6 +55,7 @@ class RatingRequest(BaseModel):
 class RatingResponse(BaseModel):
     """A single rating record returned from the API."""
 
+    id: int = Field(..., description="Unique id of this rating row")
     reviewer: str
     language: str
     phrase: str
