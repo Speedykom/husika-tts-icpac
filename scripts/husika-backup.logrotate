@@ -1,0 +1,13 @@
+# Rotation for the nightly backup log. Installed as /etc/logrotate.d/husika-backup
+# by scripts/install-cron.sh. Cron appends with >> and reopens the file on
+# every run, so a plain rename (no copytruncate) is safe.
+/var/log/husika-backup.log {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root root
+    su root root
+}
