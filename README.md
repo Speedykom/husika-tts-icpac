@@ -207,8 +207,10 @@ Then open http://localhost:8181/ui in your browser.
 
 First synthesis per language downloads the MMS model from HuggingFace (~150 MB each), so the initial request is slow. Subsequent requests are fast.
 
-On the VPS, the database and uploaded audio are backed up nightly. See
-[docs/backup-restore.md](docs/backup-restore.md) for backup, restore and retention.
+On the VPS, the database and uploaded audio are backed up nightly, copied off
+the server, and a failed or missed run alerts. See
+[docs/backup-restore.md](docs/backup-restore.md) for backup, restore, retention
+and the one-time server setup.
 
 ---
 

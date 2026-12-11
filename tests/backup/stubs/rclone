@@ -1,0 +1,74 @@
+#!/bin/bash
+# Test stub for rclone. A remote "name:path" is the local directory
+# $RCLONE_STUB_ROOT/name/path, and only remotes named as [sections] in
+# $RCLONE_CONFIG exist, as with the real tool. Supports the subcommands the
+# scripts use: listremotes, copy (incl. --files-from), copyto, lsf (--include)
+# and delete (--include, --min-age Nd). Every call is logged to $STUB_LOG.
+# Fails (exit 1) when any argument matches $FAIL_RCLONE (a glob).
+echo "rclone $*" >>"$STUB_LOG"
+if [ -n "${FAIL_RCLONE:-}" ]; then
+  for a in "$@"; do
+    # shellcheck disable=SC2053  # $FAIL_RCLONE is a glob on purpose
+    if [[ $a == $FAIL_RCLONE ]]; then
+      echo "stub rclone: injected failure on $a" >&2
+      exit 1
+    fi
+  done
+fi
+cmd=$1
+shift
+args=()
+files_from="" min_age="" include="*"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --files-from) files_from=$2; shift 2 ;;
+    --min-age) min_age=${2%d}; shift 2 ;;
+    --include) include=$2; shift 2 ;;
+    --retries) shift 2 ;;
+    --*) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+# path <remote:path or local path>: the directory it maps to.
+path() {
+  case $1 in
+    *:*)
+      grep -qFx "[${1%%:*}]" "$RCLONE_CONFIG" || {
+        echo "stub rclone: didn't find section in config file (${1%%:*})" >&2
+        exit 1
+      }
+      echo "$RCLONE_STUB_ROOT/${1%%:*}/${1#*:}"
+      ;;
+    *) echo "$1" ;;
+  esac
+}
+case $cmd in
+  listremotes) sed -n 's/^\[\(.*\)\]$/\1:/p' "$RCLONE_CONFIG" ;;
+  copy)
+    src=$(path "${args[0]}") dst=$(path "${args[1]}")
+    mkdir -p "$dst"
+    if [ -n "$files_from" ]; then
+      while IFS= read -r f; do
+        [ -n "$f" ] && [ -f "$src/$f" ] || continue
+        mkdir -p "$(dirname "$dst/$f")" && cp -p "$src/$f" "$dst/$f"
+      done <"$files_from"
+    else
+      cp -pR "$src"/. "$dst"/
+    fi
+    ;;
+  copyto)
+    src=$(path "${args[0]}") dst=$(path "${args[1]}")
+    mkdir -p "$(dirname "$dst")" && cp -p "$src" "$dst"
+    ;;
+  lsf)
+    dir=$(path "${args[0]}")
+    [ -d "$dir" ] || { echo "stub rclone: directory not found" >&2; exit 3; }
+    find "$dir" -mindepth 1 -maxdepth 1 -type f -name "$include" -exec basename {} \;
+    ;;
+  delete)
+    dir=$(path "${args[0]}")
+    [ -d "$dir" ] || exit 0
+    find "$dir" -type f -name "$include" ${min_age:+-mmin +$((min_age * 1440))} -delete
+    ;;
+  *) echo "stub rclone: unsupported command $cmd" >&2; exit 1 ;;
+esac

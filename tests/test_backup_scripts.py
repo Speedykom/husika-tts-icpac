@@ -1,5 +1,6 @@
 """Run the backup/restore end-to-end harness (tests/backup/run.sh) under pytest,
-so `make test` covers scripts/backup.sh and scripts/restore.sh (HT-67, HT-80)."""
+so `make test` covers scripts/backup.sh and scripts/restore.sh, including the
+off-server copy and health pings with stubbed rclone and curl (HT-67, HT-80, HT-81)."""
 
 import shutil
 import subprocess
