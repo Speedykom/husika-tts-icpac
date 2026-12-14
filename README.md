@@ -300,10 +300,21 @@ Development (BMZ)**.
   be preserved in derivative works is listed in [`NOTICE`](NOTICE).
 
 - **Mobile app:** The mobile application lives in a separate repository
-  (`github.com/Speedykom/husika-tts-mobile`) and is licensed under MIT;
+  (`github.com/Speedykom/husika-tts-mobile`) and is licensed under Apache-2.0;
   see that repository's `LICENSE` file.
 
 > **Disclaimer.** Views and opinions expressed are those of the authors only and
 > do not necessarily reflect those of the European Union, BMZ, GIZ, IGAD or ICPAC.
 > Neither the European Union nor any other funding or implementing party can be
 > held responsible for them.
+
+## Contributing and project stewardship
+
+We welcome contributions from developers, researchers and speakers of the
+supported languages. Read [CONTRIBUTING.md](CONTRIBUTING.md) for issues, pull
+requests and notebook submissions, and [GOVERNANCE.md](GOVERNANCE.md) for the
+maintainer process. [LICENSING.md](LICENSING.md) explains the distinction between
+Apache-2.0 software, model-weight terms and speech-data permissions.
+
+Project models and cards are maintained under
+[Speedykom Group on Hugging Face](https://huggingface.co/speedykom-group).
