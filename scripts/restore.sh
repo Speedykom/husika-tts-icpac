@@ -172,7 +172,36 @@ PY
 # Check a scratch copy: opening a WAL-mode DB creates -wal/-shm sidecars, which
 # we don't want left next to the backup file itself.
 CHECK_DIR=$(mktemp -d)
-trap 'rm -rf "$CHECK_DIR"' EXIT
+# Set while the stack is down (see on_exit). DB_SWAP_STARTED is set right
+# before the restored DB is renamed into place: once that rename has happened
+# ($RESTORE_TMP is gone) the restore is applied, and an interruption only needs
+# the stack started. A trap runs after the current command finishes, so this is
+# checked on disk rather than with a flag set after the rename.
+STACK_DOWN=0
+DB_SWAP_STARTED=0
+OWN_UPLOADS_OLD=0
+RESTORE_TMP=$LIVE_DB.restore-tmp
+restore_applied() {
+  [ "$DB_SWAP_STARTED" = 1 ] && [ ! -e "$RESTORE_TMP" ]
+}
+on_exit() {
+  rm -rf "$CHECK_DIR"
+  if [ "$STACK_DOWN" = 1 ]; then
+    if restore_applied; then
+      trap '' INT TERM HUP
+      STACK_DOWN=0
+      echo "Interrupted after the restore was applied. Starting the stack."
+      if [ "$OWN_UPLOADS_OLD" = 1 ]; then rm -rf "$UPLOADS_OLD" || true; fi
+      docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d || true
+    else
+      abort_restore "restore interrupted or failed unexpectedly"
+    fi
+  fi
+}
+trap on_exit EXIT
+# Ctrl+C, a dropped SSH session or a kill: exit through on_exit, which rolls
+# back and starts the stack again, instead of leaving the site down.
+trap 'exit 130' INT TERM HUP
 cp "$BACKUP_FILE" "$CHECK_DIR/check.db"
 if ! validate_sqlite "$CHECK_DIR/check.db"; then
   echo "ERROR: $BACKUP_FILE failed SQLite validation — refusing to restore."
@@ -214,6 +243,9 @@ if [ -n "$UPLOADS_SNAPSHOT" ] && [ -e "$UPLOADS_OLD" ]; then
   echo "Check it, move it back to $LIVE_UPLOADS or delete it, then retry."
   exit 1
 fi
+# Only a $UPLOADS_OLD this run created may be moved back or deleted below; a
+# DB-only restore leaves any leftover one alone.
+[ -n "$UPLOADS_SNAPSHOT" ] && OWN_UPLOADS_OLD=1
 
 # Report ratings whose audio file will be missing after the restore. Missing
 # files are not fatal (they may predate uploads backups), so only warn, and do
@@ -227,10 +259,15 @@ if command -v python3 >/dev/null 2>&1; then
   else
     check_data_dir=$DEPLOY_DIR/data
   fi
-  if ! python3 "$SCRIPT_DIR/check_uploads.py" "$CHECK_DIR/check.db" "$check_data_dir"; then
-    echo "WARNING: the ratings above will have no audio file after this restore."
-    AUDIO_OK=0
-  fi
+  check_rc=0
+  python3 "$SCRIPT_DIR/check_uploads.py" "$CHECK_DIR/check.db" "$check_data_dir" ||
+    check_rc=$?
+  case $check_rc in
+    0) ;;
+    1) echo "WARNING: the ratings above will have no audio file after this restore." ;;
+    *) echo "WARNING: could not check the audio files of this backup (see above)." ;;
+  esac
+  [ "$check_rc" = 0 ] || AUDIO_OK=0
 fi
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -258,64 +295,88 @@ sleep 5
 # Intentionally brings the whole stack down (app + Caddy), so the public site
 # returns 502 for the duration of the restore. This is an accepted maintenance
 # window: it guarantees no process holds husika.db open while we swap the file.
+STACK_DOWN=1
 docker compose -f "$DEPLOY_DIR/docker-compose.yml" down
 
-# Keep the current DB (plus any WAL/SHM sidecars) so a mistaken restore can be
-# undone. Named outside the husika_*.db pattern so backup.sh never prunes it.
-# The sidecars are usually absent after a clean `down`, so copy only the ones
-# that exist; any copy that does fail (e.g. a full disk) aborts the restore
-# before the live DB is touched, and the stack is brought back up on it.
-RESTORE_TMP=$LIVE_DB.restore-tmp
-# Set once the live uploads dir has been swapped out (see below), so a later
-# failure can put it back.
+# Keep the current DB (plus any WAL/SHM sidecars) and uploads so a mistaken
+# restore can be undone. backup.sh prunes pre-restore_* folders after
+# BACKUP_KEEP_DAYS but always keeps the newest one. The copy is built in
+# pre-restore_<TS>.partial and only renamed once complete, so a failed or
+# interrupted restore never leaves a half-written copy that backup.sh would
+# keep as the newest. The sidecars are usually absent after a clean `down`, so
+# copy only the ones that exist. Any copy that fails (e.g. a full disk) aborts
+# the restore before anything live changes, and the stack comes back up.
+SAFETY_DIR=$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)
+SAFETY_PARTIAL=$SAFETY_DIR.partial
+# Set (just before) data/uploads receives the restored tree, so a later failure
+# can undo it when there were no live uploads to move back.
 UPLOADS_SWAPPED=0
 HAD_LIVE_UPLOADS=0
+[ -d "$LIVE_UPLOADS" ] && HAD_LIVE_UPLOADS=1
+
+# Put the live uploads back if this run moved them aside. Returns non-zero if
+# that fails, in which case they are still in $UPLOADS_OLD.
+rollback_uploads() {
+  if [ "$OWN_UPLOADS_OLD" = 1 ] && [ -d "$UPLOADS_OLD" ]; then
+    rm -rf "$LIVE_UPLOADS" || return 1
+    mv "$UPLOADS_OLD" "$LIVE_UPLOADS" || return 1
+  elif [ "$UPLOADS_SWAPPED" = 1 ] && [ "$HAD_LIVE_UPLOADS" = 0 ]; then
+    # There were no live uploads before: remove the restored ones.
+    rm -rf "$LIVE_UPLOADS" || return 1
+  fi
+}
+
 abort_restore() {
+  # Don't let a second Ctrl+C interrupt the rollback, and don't run it twice.
+  trap '' INT TERM HUP
+  STACK_DOWN=0
   echo "ERROR: $1 — aborting."
-  rm -f "$RESTORE_TMP"
-  rm -rf "$UPLOADS_TMP"
-  if [ "$UPLOADS_SWAPPED" = 1 ]; then
-    rm -rf "$LIVE_UPLOADS"
-    if [ "$HAD_LIVE_UPLOADS" = 1 ]; then
-      mv "$UPLOADS_OLD" "$LIVE_UPLOADS" ||
-        echo "ERROR: could not move $UPLOADS_OLD back to $LIVE_UPLOADS; do it by hand."
-    fi
+  rm -f "$RESTORE_TMP" || true
+  rm -rf "$UPLOADS_TMP" "$SAFETY_PARTIAL" || true
+  if ! rollback_uploads; then
+    echo "ERROR: could not move $UPLOADS_OLD back to $LIVE_UPLOADS."
+    echo "The live database was not modified, but the live uploads are in"
+    echo "$UPLOADS_OLD. Move them back by hand, then start the stack:"
+    echo "  docker compose -f $DEPLOY_DIR/docker-compose.yml up -d"
+    exit 1
   fi
   echo "The live database and uploads were not modified. Restarting the stack on them."
-  docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
+  docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d ||
+    echo "ERROR: could not start the stack; run: docker compose -f $DEPLOY_DIR/docker-compose.yml up -d"
   exit 1
 }
+
+if [ -f "$LIVE_DB" ] || { [ -n "$UPLOADS_SNAPSHOT" ] && [ "$HAD_LIVE_UPLOADS" = 1 ]; }; then
+  mkdir -p "$SAFETY_PARTIAL" ||
+    abort_restore "could not create $SAFETY_PARTIAL"
+fi
 if [ -f "$LIVE_DB" ]; then
-  SAFETY_DIR=$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)
-  mkdir -p "$SAFETY_DIR" ||
-    abort_restore "could not create $SAFETY_DIR"
-  cp -p "$LIVE_DB" "$SAFETY_DIR"/ ||
-    abort_restore "could not save the current database to $SAFETY_DIR"
+  cp -p "$LIVE_DB" "$SAFETY_PARTIAL"/ ||
+    abort_restore "could not save the current database to $SAFETY_PARTIAL"
   for sidecar in "$LIVE_DB"-wal "$LIVE_DB"-shm; do
     if [ -f "$sidecar" ]; then
-      cp -p "$sidecar" "$SAFETY_DIR"/ ||
-        abort_restore "could not save $sidecar to $SAFETY_DIR"
+      cp -p "$sidecar" "$SAFETY_PARTIAL"/ ||
+        abort_restore "could not save $sidecar to $SAFETY_PARTIAL"
     fi
   done
-  echo "Previous database saved to: $SAFETY_DIR"
+fi
+if [ -n "$UPLOADS_SNAPSHOT" ] && [ "$HAD_LIVE_UPLOADS" = 1 ]; then
+  # A full copy, not hard links: it must not share files with the live tree.
+  rsync -a "$LIVE_UPLOADS"/ "$SAFETY_PARTIAL"/uploads/ ||
+    abort_restore "could not save the current uploads to $SAFETY_PARTIAL/uploads"
+fi
+if [ -d "$SAFETY_PARTIAL" ]; then
+  mv "$SAFETY_PARTIAL" "$SAFETY_DIR" ||
+    abort_restore "could not rename $SAFETY_PARTIAL to $SAFETY_DIR"
+  echo "Previous database and uploads saved to: $SAFETY_DIR"
 fi
 
 cp "$BACKUP_FILE" "$RESTORE_TMP" ||
   abort_restore "could not copy $BACKUP_FILE to $RESTORE_TMP"
 
 if [ -n "$UPLOADS_SNAPSHOT" ]; then
-  # Full copies, not hard links: the safety copy and the restored tree must not
-  # share files with the snapshot or with each other. Both copies are made
-  # before anything live changes, so running out of disk here aborts cleanly.
-  if [ -d "$LIVE_UPLOADS" ]; then
-    HAD_LIVE_UPLOADS=1
-    SAFETY_DIR=${SAFETY_DIR:-$BACKUP_DIR/pre-restore_$(date +%Y%m%d_%H%M%S)}
-    mkdir -p "$SAFETY_DIR" ||
-      abort_restore "could not create $SAFETY_DIR"
-    rsync -a "$LIVE_UPLOADS"/ "$SAFETY_DIR"/uploads/ ||
-      abort_restore "could not save the current uploads to $SAFETY_DIR/uploads"
-    echo "Previous uploads saved to: $SAFETY_DIR/uploads"
-  fi
+  # A full copy, so the restored tree shares no files with the snapshot. It is
+  # made before anything live changes, so running out of disk aborts cleanly.
   rm -rf "$UPLOADS_TMP"
   rsync -a "$UPLOADS_SNAPSHOT"/ "$UPLOADS_TMP"/ ||
     abort_restore "could not copy $UPLOADS_SNAPSHOT to $UPLOADS_TMP"
@@ -335,13 +396,16 @@ fi
 # unclean shutdown) would be replayed on top of the restored file and corrupt
 # it, so remove them only now, right before swapping the file in.
 rm -f "$LIVE_DB"-wal "$LIVE_DB"-shm
+DB_SWAP_STARTED=1
 mv "$RESTORE_TMP" "$LIVE_DB" ||
   abort_restore "could not move $RESTORE_TMP into place"
 # Both swaps succeeded; the old uploads are kept in $SAFETY_DIR/uploads.
-UPLOADS_SWAPPED=0
-rm -rf "$UPLOADS_OLD" ||
-  echo "WARNING: could not remove $UPLOADS_OLD; delete it before the next restore."
+if [ "$OWN_UPLOADS_OLD" = 1 ]; then
+  rm -rf "$UPLOADS_OLD" ||
+    echo "WARNING: could not remove $UPLOADS_OLD; delete it before the next restore."
+fi
 docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d
+STACK_DOWN=0
 
 # `up -d` returns as soon as containers start, not once the app is serving.
 # Poll the compose healthcheck so "Restore complete" only prints when the app

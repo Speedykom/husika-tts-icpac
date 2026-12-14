@@ -68,3 +68,31 @@ def test_db_without_ratings_table(tmp_path):
 
 def test_missing_db(tmp_path):
     assert check_uploads.main(["check_uploads.py", str(tmp_path / "nope.db")]) == 2
+
+
+def test_leftover_wal_without_shm_creates_nothing(data_dir):
+    # A -wal left by an unclean shutdown, with nothing holding the DB open.
+    db = data_dir / "husika.db"
+    _make_db(db, ["uploads/audio_1.wav"])
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute(
+        "INSERT INTO ratings VALUES ('ann', 'toq', 'pw', 5, '', 'tw', 'uploads/wal.wav')"
+    )
+    con.commit()
+    wal = (data_dir / "husika.db-wal").read_bytes()
+    con.close()  # checkpoints and removes the -wal; put the copy back
+    (data_dir / "husika.db-wal").write_bytes(wal)
+    (data_dir / "husika.db-shm").unlink(missing_ok=True)
+
+    total, missing = check_uploads.missing_audio_files(db, data_dir)
+    assert not (data_dir / "husika.db-shm").exists()
+    assert (total, len(missing)) == (2, 1)
+
+
+@pytest.mark.parametrize("audio_file", ["/etc/hosts", "uploads/../husika.db"])
+def test_paths_outside_uploads_count_as_missing(data_dir, audio_file):
+    db = data_dir / "husika.db"
+    _make_db(db, [audio_file])
+    total, missing = check_uploads.missing_audio_files(db, data_dir)
+    assert (total, len(missing)) == (1, 1)

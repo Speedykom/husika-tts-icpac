@@ -192,32 +192,45 @@ STEP=offsite-upload
 if ! offsite_upload; then
   echo "[$(date)] ERROR: off-server copy failed. The local backup $BACKUP_FILE was kept."
   FAILED="${FAILED:+$FAILED,}offsite-upload"
-fi
-
-if [ -n "$FAILED" ]; then
-  # Local backups are not pruned until they are safely off the server, and the
-  # last good uploads snapshot is never deleted after a failed one.
-  echo "Skipping pruning so no backup is deleted before a good one replaces it."
+  # Local backups are not pruned until they are safely off the server.
+  echo "Skipping pruning so no backup is deleted before it has left the server."
   exit 1
 fi
 
+# Local pruning runs even when the uploads snapshot failed: skipping it would
+# add a backup every night and delete none until the disk fills. The newest
+# snapshot and its DB are always kept, however old, so a run of failed
+# snapshots never prunes away the last complete pair.
 STEP=local-prune
-# Remove backups older than KEEP_DAYS: DB files and their uploads snapshots,
-# plus downloads left by restore.sh --from-offsite.
-find "$BACKUP_DIR" -name "husika_*.db" ! -path '*/offsite-restore_*' -mtime +"$KEEP_DAYS" -delete
-find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \( -name 'uploads_*' -o -name 'offsite-restore_*' \) \
+newest_snap=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+  ! -name '*.partial' | sort | tail -n 1)
+keep_snap=${newest_snap:+$(basename "$newest_snap")}
+keep_db=${keep_snap:+husika_${keep_snap#uploads_}.db}
+# Remove DB files and their uploads snapshots older than KEEP_DAYS, plus
+# downloads left by restore.sh --from-offsite.
+find "$BACKUP_DIR" -name "husika_*.db" ! -path '*/offsite-restore_*' \
+  ! -name "${keep_db:-.}" -mtime +"$KEEP_DAYS" -delete
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+  ! -name "${keep_snap:-.}" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'offsite-restore_*' \
   -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # Safety copies made by restore.sh (pre-restore_*) follow the same retention,
-# except the newest one is always kept, however old, so the last restore can
-# still be undone.
+# except the newest complete one is always kept, however old, so the last
+# restore can still be undone. restore.sh builds each one as
+# pre-restore_<TS>.partial and renames it when complete, so an aborted restore
+# never leaves a half-written copy that would count as the newest.
 newest_safety=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \
-  -name 'pre-restore_*' | sort | tail -n 1)
-if [ -n "$newest_safety" ]; then
-  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
-    ! -name "$(basename "$newest_safety")" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
-fi
+  -name 'pre-restore_*' ! -name '*.partial' | sort | tail -n 1)
+keep_safety=${newest_safety:+$(basename "$newest_safety")}
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
+  ! -name "${keep_safety:-.}" \
+  -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 echo "[$(date)] Cleaned up backups older than $KEEP_DAYS days"
+
+if [ -n "$FAILED" ]; then
+  exit 1
+fi
 
 STEP=offsite-prune
 offsite_prune

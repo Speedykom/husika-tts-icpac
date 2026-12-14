@@ -162,6 +162,7 @@ for case in "staging:*uploads.restore-tmp/" "safety:*pre-restore_*/uploads/"; do
   sql "$DEPLOY_DIR/data/husika.db" "UPDATE ratings SET comment='live-$name' WHERE phrase='p1'"
   live_db=$(sql "$DEPLOY_DIR/data/husika.db" "SELECT comment FROM ratings WHERE phrase='p1'")
   live_up=$(tree_sum "$DEPLOY_DIR/data/uploads")
+  n_pre=$(count "$(B)"/pre-restore_*)
   : > "$STUB_LOG"; next_second
   FAIL_RSYNC=$pat restore "$db2" > "out5-$name.txt" 2>&1; rc=$?
   check "[$name] restore exits non-zero" "[ $rc != 0 ]"
@@ -170,6 +171,8 @@ for case in "staging:*uploads.restore-tmp/" "safety:*pre-restore_*/uploads/"; do
   check "[$name] live uploads untouched" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads')\" = \"\$live_up\" ]"
   check "[$name] stack brought back up" "tail -n1 '$STUB_LOG' | grep -q 'compose.* up -d'"
   check "[$name] no tmp/old dirs left" "[ ! -e '$DEPLOY_DIR/data/uploads.restore-tmp' ] && [ ! -e '$DEPLOY_DIR/data/uploads.pre-restore' ] && [ ! -e '$DEPLOY_DIR/data/husika.db.restore-tmp' ]"
+  check "[$name] no partial safety copy left" "[ \$(count '$(B)'/pre-restore_*.partial) = 0 ]"
+  [ "$name" = safety ] && check "[safety] failed safety copy not kept as a pre-restore_*" "[ \$(count '$(B)'/pre-restore_*) = $n_pre ]"
 done
 
 echo "== 5b. DB swap fails after uploads were swapped -> uploads rolled back"
@@ -184,7 +187,43 @@ echo "== 5c. leftover uploads.pre-restore blocks restore before downtime"
 mkdir "$DEPLOY_DIR/data/uploads.pre-restore"; : > "$STUB_LOG"
 restore "$db2" > out5c.txt 2>&1; rc=$?
 check "refuses, no docker down" "[ $rc != 0 ] && ! grep -q down '$STUB_LOG'"
-rmdir "$DEPLOY_DIR/data/uploads.pre-restore"
+echo keep > "$DEPLOY_DIR/data/uploads.pre-restore/only_copy.wav"; next_second
+restore "$(B)/husika_20200101_000000.db" > out5c2.txt 2>&1; rc=$?
+check "DB-only restore leaves a leftover uploads.pre-restore alone" "[ $rc = 0 ] && [ -f '$DEPLOY_DIR/data/uploads.pre-restore/only_copy.wav' ]"
+rm -rf "$DEPLOY_DIR/data/uploads.pre-restore"
+
+echo "== 5d. interrupted restore rolls back and brings the stack up"
+for case in "rsync:safety:*pre-restore_*/uploads/" "rsync:staging:*uploads.restore-tmp/" "mv:uploads-swap:*uploads.restore-tmp"; do
+  tool=${case%%:*}; rest=${case#*:}; name=${rest%%:*}; pat=${rest#*:}
+  sql "$DEPLOY_DIR/data/husika.db" "UPDATE ratings SET comment='live-int-$name' WHERE phrase='p1'"
+  live_db=$(sql "$DEPLOY_DIR/data/husika.db" "SELECT comment FROM ratings WHERE phrase='p1'")
+  live_up=$(tree_sum "$DEPLOY_DIR/data/uploads")
+  : > "$STUB_LOG"; next_second
+  if [ "$tool" = rsync ]; then KILL_RSYNC=$pat restore "$db2" > "out5d-$name.txt" 2>&1; rc=$?
+  else KILL_MV=$pat restore "$db2" > "out5d-$name.txt" 2>&1; rc=$?; fi
+  check "[$name] exits non-zero via abort" "[ $rc != 0 ] && grep -q 'interrupted' out5d-$name.txt"
+  check "[$name] live DB untouched" "[ \"\$(sql '$DEPLOY_DIR/data/husika.db' \"SELECT comment FROM ratings WHERE phrase='p1'\")\" = '$live_db' ]"
+  check "[$name] live uploads untouched" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads')\" = \"\$live_up\" ]"
+  check "[$name] stack brought back up" "tail -n1 '$STUB_LOG' | grep -q 'compose.* up -d'"
+  check "[$name] no tmp/old/partial dirs left" "[ ! -e '$DEPLOY_DIR/data/uploads.restore-tmp' ] && [ ! -e '$DEPLOY_DIR/data/uploads.pre-restore' ] && [ ! -e '$DEPLOY_DIR/data/husika.db.restore-tmp' ] && [ \$(count '$(B)'/pre-restore_*.partial) = 0 ]"
+done
+
+echo "== 5e. interrupted right after the DB swap: restore kept, stack up"
+sql "$DEPLOY_DIR/data/husika.db" "UPDATE ratings SET comment='live-int-db' WHERE phrase='p1'"
+: > "$STUB_LOG"; next_second
+KILL_MV='*husika.db.restore-tmp' restore "$db2" > out5e.txt 2>&1; rc=$?
+check "says the restore was applied" "grep -q 'Interrupted after the restore was applied' out5e.txt"
+check "DB is the restored one" "[ \"\$(sql '$DEPLOY_DIR/data/husika.db' \"SELECT comment FROM ratings WHERE phrase='p1'\")\" != 'live-int-db' ]"
+check "uploads are the restored ones" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads')\" = \"\$(tree_sum '$(B)/uploads_$ts2')\" ]"
+check "stack brought back up, uploads.pre-restore cleaned" "tail -n1 '$STUB_LOG' | grep -q 'compose.* up -d' && [ ! -e '$DEPLOY_DIR/data/uploads.pre-restore' ]"
+
+echo "== 5f. uploads rollback fails -> says so and leaves the stack down"
+live_up=$(tree_sum "$DEPLOY_DIR/data/uploads"); : > "$STUB_LOG"; next_second
+FAIL_MV='*@(husika.db.restore-tmp|uploads.pre-restore)' restore "$db2" > out5f.txt 2>&1; rc=$?
+check "exits non-zero and says to move uploads back by hand" "[ $rc != 0 ] && grep -q 'Move them back by hand' out5f.txt && ! grep -q 'were not modified' out5f.txt"
+check "stack left down" "! sed -n '/compose.* down/,\$p' '$STUB_LOG' | grep -q 'up -d'"
+check "live uploads kept in uploads.pre-restore" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads.pre-restore')\" = \"\$live_up\" ]"
+rm -rf "$DEPLOY_DIR/data/uploads"; "$REAL_MV" "$DEPLOY_DIR/data/uploads.pre-restore" "$DEPLOY_DIR/data/uploads"
 
 echo "== 6. pruning"
 old=200001010000
@@ -213,8 +252,17 @@ FAIL_RSYNC='*.partial/' backup > out7.txt 2>&1; rc=$?
 check "backup exits non-zero" "[ $rc != 0 ]"
 check "DB backup kept" "[ \$(count '$(B)'/husika_*.db) = $((n_db+1)) ]"
 check "no partial left" "! ls -d '$(B)'/*.partial 2>/dev/null"
-check "pruning skipped" "[ -d '$(B)/pre-restore_19980101_000000' ]"
-rm -rf "$(B)/pre-restore_19980101_000000"
+check "pruning still ran" "[ ! -e '$(B)/pre-restore_19980101_000000' ]"
+check "log says the uploads snapshot failed" "grep -q 'uploads snapshot failed' out7.txt"
+
+echo "== 7b. failed snapshots never prune the last good pair"
+# Every snapshot and DB is now old, and tonight's snapshot fails again.
+for f in "$(B)"/husika_*.db "$(B)"/uploads_*; do touch -t $old "$f"; done
+good=$(last "$(B)"/uploads_*); good_ts=${good##*/uploads_}; next_second
+FAIL_RSYNC='*.partial/' backup > out7b.txt 2>&1; rc=$?
+check "exits non-zero" "[ $rc != 0 ]"
+check "newest snapshot and its DB kept although old" "[ -d '$good' ] && [ -f '$(B)/husika_$good_ts.db' ]"
+check "other old pairs pruned" "[ \$(count '$(B)'/uploads_*) = 1 ] && [ \$(count '$(B)'/husika_*.db) = 2 ]"
 
 echo "== 8. no uploads dir yet -> empty snapshot"
 rm -rf "$DEPLOY_DIR/data/uploads"; next_second

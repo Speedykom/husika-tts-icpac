@@ -11,8 +11,10 @@ Exit codes: 0 all files present, 1 some missing, 2 the DB could not be read.
 Uses only the standard library: it runs on the host, outside the app image.
 """
 
+import shutil
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -21,12 +23,27 @@ def missing_audio_files(db_file: Path, data_dir: Path) -> tuple[int, list[tuple]
 
     Each missing row is (reviewer, language, phrase, audio_file).
     """
-    # Never modify the DB or leave files next to it. The app uses WAL mode: with
-    # no -wal file nothing is pending and nobody has the DB open, so read it as
-    # immutable (a plain mode=ro open would still create -wal/-shm sidecars).
-    # Otherwise the app is running and mode=ro reads through its WAL.
-    has_wal = Path(f"{db_file}-wal").exists()
-    flags = "mode=ro" if has_wal else "immutable=1"
+    # Never modify the DB or leave files next to it. The app uses WAL mode:
+    # - no -wal: nothing is pending and nobody has the DB open, so read it as
+    #   immutable (a plain mode=ro open would still create -wal/-shm sidecars);
+    # - -wal and -shm: the app has it open (the live DB), so mode=ro reads
+    #   through its WAL without creating anything;
+    # - -wal but no -shm: a leftover from an unclean shutdown, e.g. next to a
+    #   backup. mode=ro would create a -shm there, so read a scratch copy.
+    wal = Path(f"{db_file}-wal")
+    shm = Path(f"{db_file}-shm")
+    if not wal.exists():
+        return _read_ratings(db_file, "immutable=1", data_dir)
+    if shm.exists():
+        return _read_ratings(db_file, "mode=ro", data_dir)
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / db_file.name
+        shutil.copy2(db_file, copy)
+        shutil.copy2(wal, f"{copy}-wal")
+        return _read_ratings(copy, "mode=ro", data_dir)
+
+
+def _read_ratings(db_file: Path, flags: str, data_dir: Path) -> tuple[int, list[tuple]]:
     con = sqlite3.connect(f"{db_file.resolve().as_uri()}?{flags}", uri=True)
     try:
         has_ratings = con.execute(
@@ -41,8 +58,19 @@ def missing_audio_files(db_file: Path, data_dir: Path) -> tuple[int, list[tuple]
         ).fetchall()
     finally:
         con.close()
-    missing = [row for row in rows if not (data_dir / row[3]).is_file()]
+    missing = [row for row in rows if not _audio_present(data_dir, row[3])]
     return len(rows), missing
+
+
+def _audio_present(data_dir: Path, audio_file: str) -> bool:
+    """True if audio_file is a file inside data_dir/uploads.
+
+    An absolute path or one that climbs out with ``..`` is not a file the
+    backup restores, so it counts as missing even if it exists elsewhere.
+    """
+    uploads = (data_dir / "uploads").resolve()
+    path = (data_dir / audio_file).resolve()
+    return path.is_relative_to(uploads) and path.is_file()
 
 
 def main(argv: list[str]) -> int:
