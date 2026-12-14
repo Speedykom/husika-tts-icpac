@@ -42,9 +42,15 @@ backups/
 
 `BACKUP_KEEP_DAYS` in `/srv/husika/.env` (default 7) applies to:
 
-- `husika_*.db` and `uploads_*/`, which are removed together.
+- `husika_*.db` and `uploads_*/`, which are removed together. The newest
+  `uploads_*/` and its `husika_*.db` are always kept, however old, so a run of
+  failed uploads snapshots never prunes away the last complete pair.
 - `pre-restore_*/` folders. The newest one is always kept, however old, so
   the last restore can still be undone.
+
+Pruning runs even when the uploads snapshot fails (for example, if `rsync` is
+missing): the DB backup is still saved, the run exits with an error, and the
+disk does not fill up with DB backups that are never deleted.
 
 ### Requirements
 
@@ -82,15 +88,22 @@ Before any downtime, the script:
 It then stops the stack (the site returns 502 during the restore) and:
 
 1. Saves the current DB and the current `data/uploads/` to
-   `backups/pre-restore_<TS>/` (`husika.db` and `uploads/`).
+   `backups/pre-restore_<TS>/` (`husika.db` and `uploads/`). The copy is
+   written to `pre-restore_<TS>.partial/` and renamed only once complete.
 2. Copies the backup DB and uploads snapshot next to the live ones
    (`husika.db.restore-tmp`, `uploads.restore-tmp/`).
 3. Swaps them in by renaming, then starts the stack and waits for the app to
    become healthy.
 
-If any copy or rename fails (for example, a full disk), the restore aborts. Any
+If any copy or rename fails (for example, a full disk), or the restore is
+interrupted (Ctrl+C, a dropped SSH session, `kill`), the restore aborts. Any
 partial swap is undone, the live DB and uploads are left as they were, and
-the stack is started again on them.
+the stack is started again on them. If the interruption comes after the
+restored DB was swapped in, the restore is kept and the stack is started.
+
+If putting the live uploads back fails, the script says so, leaves the stack
+down and tells you where the uploads are (`data/uploads.pre-restore/`), so
+the app never runs without them.
 
 ### Older backups without uploads
 
@@ -108,7 +121,8 @@ sudo /srv/husika/scripts/restore.sh /srv/husika/backups/pre-restore_20261212_101
 
 ### If a restore was interrupted
 
-If the server died during a restore, you may find `data/uploads.pre-restore/`.
+If the server died (or the script was killed with `kill -9`) during a restore,
+you may find `data/uploads.pre-restore/`.
 That folder is the uploads from before the restore. `restore.sh` refuses to run while it exists.
 Move it back to `data/uploads/` (or delete it if `data/uploads/` is
 correct), then run the restore again.
@@ -125,8 +139,10 @@ python3 /srv/husika/scripts/check_uploads.py backups/husika_<TS>.db <dir contain
 ```
 
 It exits 0 if every `ratings.audio_file` exists, 1 if any are missing (each is
-listed with reviewer, language and phrase), and 2 if the DB can't be read. It
-opens the DB read-only and leaves no files behind.
+listed with reviewer, language and phrase), and 2 if the DB can't be read. A
+path that points outside `uploads/` (absolute, or with `..`) counts as
+missing. It opens the DB read-only and leaves no files behind, even next to a
+backup with a leftover `-wal`.
 
 ## Cron
 
@@ -136,8 +152,16 @@ opens the DB read-only and leaves no files behind.
 0 2 * * * root DEPLOY_DIR=/srv/husika /srv/husika/scripts/backup.sh >> /var/log/husika-backup.log 2>&1
 ```
 
-The uploads backup runs inside `backup.sh`, so this cron line did not change
-and an existing install needs no action. Settings such as `BACKUP_KEEP_DAYS`,
+The uploads backup runs inside `backup.sh`, so this cron line did not change.
+An existing install only needs `rsync`, which older servers may not have:
+
+```bash
+sudo apt-get install -y rsync
+```
+
+Without it, the nightly DB backup still runs and old backups are still
+pruned, but each run logs an error and saves no uploads snapshot. Settings
+such as `BACKUP_KEEP_DAYS`,
 `CONTAINER` and `DB_PATH` are read from `/srv/husika/.env` on every run, so
 changing them needs no reinstall either.
 
