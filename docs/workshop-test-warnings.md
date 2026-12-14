@@ -44,7 +44,7 @@ different dimension of TTS quality every time:
 
 ---
 
-## English `en` ✅ high · espeak
+## English `en` ✅ high · piper
 
 - **S1** — Warning! Flash floods are coming. Leave low-lying areas now and move to higher ground.
 - **S2** — Weather update for 18 July 2026: expect 40 to 60 mm of rain, temperatures near 32 degrees, and a 70% chance of thunderstorms.
@@ -52,7 +52,7 @@ different dimension of TTS quality every time:
 - **S4** — Do you live near Lake Turkana or along the Karamoja border? Call 0800 100 200 to hear today's warning in your own language.
 - **S5** — The heavy rains have now passed, and the rivers are returning to normal. It is safe to go back home. Please stay alert and look after one another.
 
-## French `fr` ✅ high · espeak
+## French `fr` ✅ high · piper
 
 - **S1** — Alerte ! Des crues soudaines arrivent. Quittez immédiatement les zones basses et gagnez les hauteurs.
 - **S2** — Bulletin météo du 18 juillet 2026 : prévoyez 40 à 60 mm de pluie, des températures proches de 32 degrés et 70 % de risque d'orages.
@@ -60,7 +60,7 @@ different dimension of TTS quality every time:
 - **S4** — Habitez-vous près du lac Turkana ou le long de la frontière du Karamoja ? Appelez le 0800 100 200 pour écouter l'alerte du jour dans votre propre langue.
 - **S5** — Les fortes pluies sont maintenant passées et les rivières reviennent à la normale. Vous pouvez rentrer chez vous en toute sécurité. Restez vigilants et prenez soin les uns des autres.
 
-## Swahili `swa` ✅ high · mms
+## Swahili `swa` ✅ high · piper
 
 - **S1** — Tahadhari! Mafuriko ya ghafla yanakuja. Ondoka katika maeneo ya chini sasa na uende sehemu za juu.
 - **S2** — Taarifa ya hali ya hewa kwa tarehe 18 Julai 2026: tarajia mvua ya milimita 40 hadi 60, joto la karibu nyuzi 32, na asilimia 70 ya uwezekano wa dhoruba za radi.
@@ -68,7 +68,7 @@ different dimension of TTS quality every time:
 - **S4** — Je, unaishi karibu na Ziwa Turkana au kando ya mpaka wa Karamoja? Piga simu 0800 100 200 kusikia tahadhari ya leo kwa lugha yako mwenyewe.
 - **S5** — Mvua kubwa sasa zimepita, na mito inarudi katika hali ya kawaida. Ni salama kurudi nyumbani. Tafadhali endelea kuwa macho na kujaliana.
 
-## Arabic `ara` ✅ high · mms
+## Arabic `ara` ✅ high · piper
 
 - **S1** — تحذير! فيضانات مفاجئة قادمة. غادروا المناطق المنخفضة الآن وانتقلوا إلى الأماكن المرتفعة.
 - **S2** — نشرة الطقس ليوم 18 يوليو 2026: يُتوقع هطول أمطار من 40 إلى 60 ملم، ودرجات حرارة قريبة من 32 درجة، واحتمال حدوث عواصف رعدية بنسبة 70%.
@@ -147,6 +147,6 @@ tell you the engine can read English, not how it handles the language.
 |----------|------|-----------|
 | Nuer | `nue` | — |
 | Dinka | `din` | — |
-| Pokot | `pko` | **No MMS mapping in code** → currently falls back to the English engine at runtime. Fix the engine mapping before testing. |
+| Pokot | `pko` | **No MMS mapping in code** → `pko` falls back to the English engine at runtime. Test the Pokot voices as `pko-p1`, `pko-p2` and `pko-p3` (pokot_vits) instead. |
 | Turkana | `tuv` | Uses in-house Coqui VITS (`COQUI_MODELS` env) — confirm the model is loaded in the deployment. |
 | Karamojong | `kdj` | Beta, in-house Coqui VITS — confirm the model is loaded in the deployment. |

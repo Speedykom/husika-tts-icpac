@@ -37,7 +37,7 @@ languages:
 
   en:
     name: English
-    engine: espeak
+    engine: piper
     confidence: high
     sentences:
       s1_urgent_short: "Warning! Flash floods are coming. Leave low-lying areas now and move to higher ground."
@@ -48,7 +48,7 @@ languages:
 
   fr:
     name: French
-    engine: espeak
+    engine: piper
     confidence: high
     sentences:
       s1_urgent_short: "Alerte ! Des crues soudaines arrivent. Quittez immédiatement les zones basses et gagnez les hauteurs."
@@ -59,7 +59,7 @@ languages:
 
   swa:
     name: Swahili
-    engine: mms
+    engine: piper
     confidence: high
     sentences:
       s1_urgent_short: "Tahadhari! Mafuriko ya ghafla yanakuja. Ondoka katika maeneo ya chini sasa na uende sehemu za juu."
@@ -70,7 +70,7 @@ languages:
 
   ara:
     name: Arabic
-    engine: mms
+    engine: piper
     confidence: high
     sentences:
       s1_urgent_short: "تحذير! فيضانات مفاجئة قادمة. غادروا المناطق المنخفضة الآن وانتقلوا إلى الأماكن المرتفعة."
@@ -190,7 +190,7 @@ languages:
     name: Pokot
     engine: mms
     confidence: unverified
-    note: "Needs native Pokot translation. ALSO: 'pko' has no MMS model mapping in code and currently falls back to the English engine at runtime — confirm the engine mapping before testing."
+    note: "Needs native Pokot translation. ALSO: 'pko' has no MMS model mapping in code and currently falls back to the English engine at runtime. Test the Pokot voices as pko-p1, pko-p2 and pko-p3 (pokot_vits) instead."
     sentences:
       s1_urgent_short: "Warning! Flash floods are coming. Leave low-lying areas now and move to higher ground."
       s2_forecast_numbers: "Weather update for 18 July 2026: expect 40 to 60 mm of rain, temperatures near 32 degrees, and a 70% chance of thunderstorms."
