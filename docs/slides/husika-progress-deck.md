@@ -37,8 +37,8 @@ Progress update · November 2026 · Speedykom for ICPAC
 ## Slide 3 — What we have built
 
 **Cloud TTS engine.** Alert text plus a language code go in, spoken audio comes out. The engine picks the best voice for each language and falls back to another one if that voice is unavailable.
-- Piper voices: English, French, Swahili, Arabic, Tigrinya
-- Meta MMS voices: Amharic, Somali, Oromo, Luganda, Kinyarwanda, Kirundi, Nuer, Dinka, Pokot
+- Piper voices: English, French, Swahili, Arabic
+- Meta MMS voices: Amharic, Somali, Oromo, Tigrinya, Luganda, Kinyarwanda, Kirundi, Nuer, Dinka
 - **Our own fine-tuned voices: Karamojong, Pokot, Toposa, Turkana**
 
 **Mobile TTS engine.** An Android app that uses cloud voices when online and on-device voices when offline.
@@ -97,7 +97,7 @@ Same warning, four languages:
 **Online when possible, offline when needed**
 
 - **Online:** all cloud voices, best quality
-- **Offline:** Piper voices run on the phone (English, French, Arabic, Swahili, Tigrinya), with eSpeak NG as a fallback
+- **Offline:** Piper voices run on the phone (English, French, Arabic, Swahili, and a community Tigrinya voice that the cloud engine doesn't have), with eSpeak NG as a fallback
 - Cloud-only voices are hidden when the phone has no network
 - Each offline voice is downloaded once and then works anywhere
 
