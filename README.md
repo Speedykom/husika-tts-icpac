@@ -97,26 +97,31 @@ See [Language Support](#language-support) below for the full matrix.
          │
          ▼
    ┌───────────┐
-   │  FastAPI   │  POST /tts
-   │  Server    │  GET  /languages
+   │  FastAPI  │  POST /tts
+   │  Server   │  GET  /languages
    └─────┬─────┘
          │
    ┌─────▼──────┐
-   │   Engine    │  picks engine based on languages.yaml
-   │   Router    │  fallback: preferred → mms → espeak
-   └──┬──────┬──┘
-      │      │
- ┌────▼──┐ ┌─▼────────┐
- │eSpeak │ │ Meta MMS  │
- │  NG   │ │(HuggingFace)│
- └───────┘ └───────────┘
-      │      │
-      ▼      ▼
-   WAV audio (base64)
+   │   Engine   │  picks engine based on languages.yaml
+   │   Router   │  fallback: preferred → piper → mms → espeak,
+   └─────┬──────┘  then English if no engine has the language
          │
-   ┌─────▼─────┐
-   │  Web UI    │  text input, language picker, audio playback
-   └───────────┘
+   ┌─────┴──────┬─────────────┬─────────────┐
+   │            │             │             │
+┌──▼─────┐ ┌────▼─────┐ ┌─────▼─────┐ ┌─────▼──────┐
+│ Piper  │ │ Meta MMS │ │ eSpeak NG │ │ Custom VITS│
+│ (ONNX) │ │  (HF)    │ │           │ │ Turkana,   │
+│        │ │          │ │           │ │ Karamojong,│
+│        │ │          │ │           │ │ Pokot,     │
+│        │ │          │ │           │ │ Toposa     │
+└──┬─────┘ └────┬─────┘ └─────┬─────┘ └─────┬──────┘
+   └────────────┴──────┬──────┴─────────────┘
+                       ▼
+              WAV audio (base64)
+                       │
+                 ┌─────▼─────┐
+                 │  Web UI   │  text input, language picker, audio playback
+                 └───────────┘
 ```
 
 **Engines:**
@@ -274,7 +279,7 @@ Returns `{"status": "ok"}`.
 | Toposa (clear voice) | `toq-clear` | — | — | — | yes | toposa_vits |
 | Toposa (natural voice) | `toq-natural` | — | — | — | yes | toposa_vits |
 | Toposa (five-speaker model) | `toq-5spk` | — | — | — | yes | toposa_vits |
-| Pokot | `pko` | — | — | yes | — | mms |
+| Pokot | `pko` | — | — | — | — | none: falls back to English, use `pko-p1`/`pko-p2`/`pko-p3` |
 | Pokot (P1, PK03 voice, kdj base) | `pko-p1` | — | — | — | yes | pokot_vits |
 | Pokot (P2, PK03 voice, kpz base) | `pko-p2` | — | — | — | yes | pokot_vits |
 | Pokot (P3, five-speaker model) | `pko-p3` | — | — | — | yes | pokot_vits |
