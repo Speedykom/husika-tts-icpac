@@ -108,24 +108,42 @@ snapshot_uploads() {
   echo "[$(date)] Uploads snapshot saved: $UPLOADS_SNAPSHOT"
 }
 
+# A failed snapshot (e.g. rsync not installed yet) must not stop pruning: the
+# DB backup was still saved, so skipping the prune would add a file every night
+# and delete none until the disk fills. Prune as usual, but the rule below
+# always keeps the newest snapshot and its DB, so the last good pair survives.
+SNAPSHOT_OK=1
 if ! snapshot_uploads; then
+  SNAPSHOT_OK=0
   echo "[$(date)] ERROR: uploads snapshot failed. The DB backup $BACKUP_FILE was kept."
-  echo "Skipping pruning so the last good uploads snapshot is not deleted."
-  exit 1
 fi
 
 # Remove backups older than KEEP_DAYS: DB files and their uploads snapshots.
-find "$BACKUP_DIR" -name "husika_*.db" -mtime +"$KEEP_DAYS" -delete
+# The newest uploads snapshot and its DB are always kept, however old, so a
+# run of failed snapshots never prunes away the last complete pair.
+newest_snap=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
+  ! -name '*.partial' | sort | tail -n 1)
+keep_snap=${newest_snap:+$(basename "$newest_snap")}
+keep_db=${keep_snap:+husika_${keep_snap#uploads_}.db}
+find "$BACKUP_DIR" -name "husika_*.db" ! -name "${keep_db:-.}" \
+  -mtime +"$KEEP_DAYS" -delete
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
-  -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+  ! -name "${keep_snap:-.}" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
 # Safety copies made by restore.sh (pre-restore_*) follow the same retention,
-# except the newest one is always kept, however old, so the last restore can
-# still be undone.
+# except the newest complete one is always kept, however old, so the last
+# restore can still be undone. restore.sh builds each one as
+# pre-restore_<TS>.partial and renames it when complete, so an aborted restore
+# never leaves a half-written copy that would count as the newest.
 newest_safety=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d \
-  -name 'pre-restore_*' | sort | tail -n 1)
-if [ -n "$newest_safety" ]; then
-  find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
-    ! -name "$(basename "$newest_safety")" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
-fi
+  -name 'pre-restore_*' ! -name '*.partial' | sort | tail -n 1)
+keep_safety=${newest_safety:+$(basename "$newest_safety")}
+find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
+  ! -name "${keep_safety:-.}" \
+  -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 echo "[$(date)] Cleaned up backups older than $KEEP_DAYS days"
+
+if [ "$SNAPSHOT_OK" != 1 ]; then
+  echo "[$(date)] ERROR: this run has no uploads snapshot; see the error above."
+  exit 1
+fi

@@ -1,9 +1,17 @@
 #!/bin/bash
 # Test stub: fail when the first argument matches $FAIL_MV (a glob), else run
-# the real mv. Used to make restore.sh's final DB rename fail.
-# shellcheck disable=SC2053  # $FAIL_MV is a glob on purpose
+# the real mv. Used to make restore.sh's final DB rename fail. With $KILL_MV,
+# run the real mv and then send SIGTERM to the calling script, as if the
+# operator pressed Ctrl+C (or the SSH session dropped) during that rename.
+# shellcheck disable=SC2053  # $FAIL_MV / $KILL_MV are globs on purpose
+shopt -s extglob  # allow @(a|b) to fail more than one rename
 if [ -n "${FAIL_MV:-}" ] && [[ $1 == $FAIL_MV ]]; then
   echo "stub mv: injected failure on $1" >&2
   exit 1
+fi
+if [ -n "${KILL_MV:-}" ] && [[ $1 == $KILL_MV ]]; then
+  "$REAL_MV" "$@"; rc=$?
+  kill -TERM "$PPID"
+  exit "$rc"
 fi
 exec "$REAL_MV" "$@"
