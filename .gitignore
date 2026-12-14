@@ -44,3 +44,8 @@ ratings/*.csv
 # Backups — created locally when testing backup.sh with DEPLOY_DIR=$(pwd).
 # On the server DEPLOY_DIR=/srv/husika, so these never appear in the repo.
 backups/
+
+# Speech data built by the dataset notebooks: speakers' voice recordings and
+# transcripts, covered by their consent terms. Never commit them.
+notebooks/*/data/
+ml/notebooks/*/data/

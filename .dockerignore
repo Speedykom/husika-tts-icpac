@@ -7,6 +7,9 @@ __pycache__/
 .git/
 .env
 .env.local
+# Also nested ones, e.g. languages/.env (KOBO_TOKEN): the Dockerfile copies languages/.
+**/.env
+**/.env.local
 *.pt
 *.pth
 *.safetensors
