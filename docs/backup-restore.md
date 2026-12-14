@@ -265,7 +265,11 @@ It then stops the stack (the site returns 502 during the restore) and:
 2. Copies the backup DB and uploads snapshot next to the live ones
    (`husika.db.restore-tmp`, `uploads.restore-tmp/`).
 3. Swaps them in by renaming, then starts the stack and waits for the app to
-   become healthy.
+   become healthy. Just before the DB swap, the live DB's `husika.db-wal` and
+   `husika.db-shm` (present only after an unclean shutdown) are renamed to
+   `*.restore-old`, so the old WAL is never replayed onto the restored DB. If
+   the swap fails they are put back, so writes not yet in the DB file are
+   kept. Once it succeeds they are deleted; the safety copy still has them.
 
 If any copy or rename fails (for example, a full disk), or the restore is
 interrupted (Ctrl+C, a dropped SSH session, `kill`), the restore aborts. Any
@@ -325,6 +329,12 @@ you may find `data/uploads.pre-restore/`.
 That folder is the uploads from before the restore. `restore.sh` refuses to run while it exists.
 Move it back to `data/uploads/` (or delete it if `data/uploads/` is
 correct), then run the restore again.
+
+The same applies to `data/husika.db-wal.restore-old` and
+`data/husika.db-shm.restore-old`: the live DB's WAL files from before the
+restore, which may hold recent writes. If `data/husika.db` is still the
+database from before the restore, rename them back (drop `.restore-old`)
+before starting the stack. If the restore went through, delete them.
 
 ## Check that ratings and audio files match
 
