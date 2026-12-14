@@ -1,0 +1,146 @@
+[
+ {
+  "sentence_no": 12,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 15,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 21,
+  "reason": "longer than 30.0 s"
+ },
+ {
+  "sentence_no": 26,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 27,
+  "reason": "longer than 30.0 s"
+ },
+ {
+  "sentence_no": 74,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 75,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 148,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 157,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 235,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 236,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 245,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 280,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 344,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 389,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 441,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 469,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 497,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 533,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 539,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 540,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 542,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 601,
+  "reason": "longer than 30.0 s"
+ },
+ {
+  "sentence_no": 602,
+  "reason": "longer than 30.0 s"
+ },
+ {
+  "sentence_no": 603,
+  "reason": "longer than 30.0 s"
+ },
+ {
+  "sentence_no": 734,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 844,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 858,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 976,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 990,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1002,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1016,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1017,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1018,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1019,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ },
+ {
+  "sentence_no": 1440,
+  "reason": "digits or symbols in the text (no verified number-reading step)"
+ }
+]
