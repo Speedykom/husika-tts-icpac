@@ -6,9 +6,11 @@
 # a .env with JSON/spaces/$ values) and runs the real scripts with the stubs in
 # tests/backup/stubs first on PATH: docker (exec runs the SQLite backup on the
 # host; compose/inspect are logged), rsync and mv (fail on demand via FAIL_RSYNC
-# / FAIL_MV globs), sleep (skips restore.sh's waits), rclone (remotes are dirs
-# under $RCLONE_STUB_ROOT; fails on demand via FAIL_RCLONE) and curl (records
-# each health ping in $CURL_LOG; fails when FAIL_CURL is set).
+# / FAIL_MV globs, or send the script SIGTERM after the call via KILL_RSYNC /
+# KILL_MV), sleep (skips restore.sh's waits), rclone (remotes are dirs under
+# $RCLONE_STUB_ROOT; fails on demand via FAIL_RCLONE), curl (records each
+# health ping in $CURL_LOG; fails when FAIL_CURL is set) and flock (flock(2)
+# via Python, as util-linux flock is missing on macOS).
 #
 # Needs bash, python3 and rsync. Usage: tests/backup/run.sh [scripts_dir]
 # Exits non-zero if any check fails; the work dir is kept for inspection then.
@@ -296,18 +298,24 @@ check "no secrets in log output" "no_secrets out10.txt"
 check "ping URL not on any command line" "no_secrets '$STUB_LOG'"
 check "no temp manifest left" "[ -z \"\$(find '${TMPDIR:-/tmp}' -maxdepth 1 -newer '$db' -name 'tmp.*' -type f -exec grep -l audio_9.wav {} + 2>/dev/null)\" ]"
 
-echo "== 11. failed upload: alert, local kept, non-zero, no pruning"
+echo "== 11. failed upload: alert, local kept up to BACKUP_MAX_KEEP_DAYS, non-zero"
+days_ago() { python3 -c 'import datetime, sys
+print((datetime.datetime.now() - datetime.timedelta(days=int(sys.argv[1]))).strftime("%Y%m%d%H%M"))' "$1"; }
+# Past BACKUP_KEEP_DAYS (7) but within BACKUP_MAX_KEEP_DAYS (30), and past both.
+cp "$db" "$(B)/husika_20000102_000000.db"; touch -t "$(days_ago 10)" "$(B)/husika_20000102_000000.db"
 cp "$db" "$(B)/husika_20000101_000000.db"; touch -t 200001010000 "$(B)/husika_20000101_000000.db"
-n_db=$(count "$(B)"/husika_*.db); : > "$CURL_LOG"; next_second
+before=$(last "$(B)"/husika_*.db); : > "$CURL_LOG"; next_second
 FAIL_RCLONE='*/db/husika_*' backup > out11.txt 2>&1; rc=$?
 dbf=$(last "$(B)"/husika_*.db); tsf=${dbf##*/husika_}; tsf=${tsf%.db}
 check "exits non-zero" "[ $rc != 0 ]"
-check "local DB backup kept" "[ \$(count '$(B)'/husika_*.db) = $((n_db + 1)) ] && [ -d '$(B)/uploads_$tsf' ]"
-check "old local backup not pruned" "[ -f '$(B)/husika_20000101_000000.db' ]"
+check "local DB backup kept" "[ '$dbf' != '$before' ] && [ -d '$(B)/uploads_$tsf' ]"
+check "backup past KEEP but within MAX_KEEP days kept" "[ -f '$(B)/husika_20000102_000000.db' ]"
+check "backup past BACKUP_MAX_KEEP_DAYS pruned (disk can't fill)" "[ ! -e '$(B)/husika_20000101_000000.db' ]"
 check "DB not on the remote" "[ ! -e '$(R)/db/husika_$tsf.db' ]"
-check "log explains" "grep -q 'off-server copy failed' out11.txt && grep -q 'Skipping pruning' out11.txt"
+check "log explains" "grep -q 'off-server copy failed' out11.txt && grep -q 'kept for up to 30 days' out11.txt"
 check "pinged start then fail" "[ \"\$(pings)\" = 'start fail' ]"
-check "alert names the step" "grep -q 'step: offsite-upload' '$CURL_LOG'"
+check "alert names the step and the hard limit" "grep -q 'step: offsite-upload' '$CURL_LOG' && grep -q 'at most 30 days' '$CURL_LOG'"
+rm -f "$(B)/husika_20000102_000000.db"
 cut -f2 "$CURL_LOG" > bodies11.txt
 check "alert body has no secrets, remote, paths or URLs" "no_secrets bodies11.txt && ! grep -qE 'husika-minio|husika-backups|$DEPLOY_DIR|https?:' bodies11.txt"
 check "no secrets in log output" "no_secrets out11.txt"
@@ -421,6 +429,19 @@ echo "== 18. remote check survives a long listremotes (no SIGPIPE)"
 : > "$CURL_LOG"; next_second
 RCLONE_MANY_REMOTES=1 backup > out18.txt 2>&1; rc=$?
 check "backup exit 0" "[ $rc = 0 ] && ! grep -q 'is not defined' out18.txt"
+
+echo "== 19. overlapping runs wait for each other"
+# Hold the lock as a running backup would, then start another run.
+python3 -c 'import fcntl, sys, time
+f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(4)' "$(B)/.backup.lock" &
+holder=$!; sleep 0.5
+mkdir -p "$(B)/uploads_20000103_000000.partial"
+BACKUP_LOCK_WAIT=1 backup > out19a.txt 2>&1; rc=$?
+check "second run gives up after BACKUP_LOCK_WAIT and alerts" "[ $rc != 0 ] && grep -q 'still holds' out19a.txt && grep -q 'step: locked' '$CURL_LOG'"
+check "it did not touch the running run's .partial" "[ -d '$(B)/uploads_20000103_000000.partial' ]"
+wait "$holder"; next_second
+BACKUP_LOCK_WAIT=10 backup > out19b.txt 2>&1; rc=$?
+check "runs normally once the lock is free" "[ $rc = 0 ]"
 
 echo
 echo "PASSED $PASS  FAILED $FAIL"

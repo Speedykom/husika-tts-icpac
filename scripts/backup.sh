@@ -23,6 +23,13 @@ DB_PATH=${DB_PATH:-$(env_value DB_PATH)}
 DB_PATH=${DB_PATH:-/app/data/husika.db}
 KEEP_DAYS=${BACKUP_KEEP_DAYS:-$(env_value BACKUP_KEEP_DAYS)}
 KEEP_DAYS=${KEEP_DAYS:-7}
+# While the off-server copy keeps failing (or OFFSITE_REMOTE isn't set yet),
+# local backups are kept past KEEP_DAYS so nothing is deleted before it has
+# left the server, but only up to this hard limit, so the disk can't fill.
+MAX_KEEP_DAYS=${BACKUP_MAX_KEEP_DAYS:-$(env_value BACKUP_MAX_KEEP_DAYS)}
+MAX_KEEP_DAYS=${MAX_KEEP_DAYS:-30}
+# How long a run waits for an earlier one still running (seconds).
+LOCK_WAIT=${BACKUP_LOCK_WAIT:-3600}
 # Dead-man's switch (healthchecks.io-style ping URL, hosted or self-hosted).
 # Every run pings <url>/start, then <url> on success or <url>/fail on failure;
 # a run that never pings success (cron, host or script down) alerts from the
@@ -77,7 +84,11 @@ on_exit() {
   if [ "$rc" = 0 ]; then
     hc_ping "" "husika backup OK on $(hostname)"
   else
-    hc_ping /fail "husika backup FAILED (exit $rc, step: ${FAILED:-$STEP}) on $(hostname). See /var/log/husika-backup.log."
+    local note=""
+    case ,$FAILED, in
+      *,offsite-upload,*) note=" Local backups are kept for at most $MAX_KEEP_DAYS days until the off-server copy works again." ;;
+    esac
+    hc_ping /fail "husika backup FAILED (exit $rc, step: ${FAILED:-$STEP}) on $(hostname).$note See /var/log/husika-backup.log."
   fi
 }
 trap on_exit EXIT
@@ -88,6 +99,28 @@ fi
 hc_ping /start "husika backup started on $(hostname)"
 
 mkdir -p "$BACKUP_DIR"
+
+# One run at a time: two overlapping runs (e.g. a manual "test it now" run and
+# the nightly cron) would delete each other's uploads_*.partial. Wait for the
+# other run rather than fail, so both still back up.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$BACKUP_DIR/.backup.lock"
+  if ! flock -w "$LOCK_WAIT" 9; then
+    echo "[$(date)] ERROR: another backup.sh run still holds $BACKUP_DIR/.backup.lock after ${LOCK_WAIT}s."
+    FAILED=locked
+    exit 1
+  fi
+else
+  echo "[$(date)] WARNING: flock is not installed; overlapping runs are not prevented."
+fi
+
+case $MAX_KEEP_DAYS in
+  '' | *[!0-9]*)
+    echo "[$(date)] WARNING: BACKUP_MAX_KEEP_DAYS must be a whole number of days, got '$MAX_KEEP_DAYS'; using 30."
+    MAX_KEEP_DAYS=30
+    ;;
+esac
+[ "$MAX_KEEP_DAYS" -ge "$KEEP_DAYS" ] || MAX_KEEP_DAYS=$KEEP_DAYS
 
 if [ ! -f "$HOST_DB_PATH" ]; then
   echo "ERROR: database not found at $HOST_DB_PATH"
@@ -189,29 +222,31 @@ fi
 
 # Runs even when the uploads snapshot failed, so the DB still leaves the server.
 STEP=offsite-upload
+PRUNE_DAYS=$KEEP_DAYS
 if ! offsite_upload; then
   echo "[$(date)] ERROR: off-server copy failed. The local backup $BACKUP_FILE was kept."
   FAILED="${FAILED:+$FAILED,}offsite-upload"
-  # Local backups are not pruned until they are safely off the server.
-  echo "Skipping pruning so no backup is deleted before it has left the server."
-  exit 1
+  # Keep local backups that may not have left the server, up to the hard limit.
+  PRUNE_DAYS=$MAX_KEEP_DAYS
+  echo "Local backups are kept for up to $MAX_KEEP_DAYS days (BACKUP_MAX_KEEP_DAYS) while the off-server copy fails;"
+  echo "older ones are then deleted even though they may have no off-server copy."
 fi
 
-# Local pruning runs even when the uploads snapshot failed: skipping it would
-# add a backup every night and delete none until the disk fills. The newest
-# snapshot and its DB are always kept, however old, so a run of failed
-# snapshots never prunes away the last complete pair.
+# Local pruning runs even when this run failed: skipping it would add a backup
+# every night and delete none until the disk fills. A failed uploads snapshot
+# is covered by always keeping the newest snapshot and its DB, however old,
+# so a run of failed snapshots never prunes away the last complete pair.
 STEP=local-prune
 newest_snap=$(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
   ! -name '*.partial' | sort | tail -n 1)
 keep_snap=${newest_snap:+$(basename "$newest_snap")}
 keep_db=${keep_snap:+husika_${keep_snap#uploads_}.db}
-# Remove DB files and their uploads snapshots older than KEEP_DAYS, plus
-# downloads left by restore.sh --from-offsite.
+# Remove DB files and their uploads snapshots older than PRUNE_DAYS. Downloads
+# left by restore.sh --from-offsite are always pruned after KEEP_DAYS.
 find "$BACKUP_DIR" -name "husika_*.db" ! -path '*/offsite-restore_*' \
-  ! -name "${keep_db:-.}" -mtime +"$KEEP_DAYS" -delete
+  ! -name "${keep_db:-.}" -mtime +"$PRUNE_DAYS" -delete
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'uploads_*' \
-  ! -name "${keep_snap:-.}" -mtime +"$KEEP_DAYS" -exec rm -rf {} +
+  ! -name "${keep_snap:-.}" -mtime +"$PRUNE_DAYS" -exec rm -rf {} +
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'offsite-restore_*' \
   -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 
@@ -226,7 +261,7 @@ keep_safety=${newest_safety:+$(basename "$newest_safety")}
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'pre-restore_*' \
   ! -name "${keep_safety:-.}" \
   -mtime +"$KEEP_DAYS" -exec rm -rf {} +
-echo "[$(date)] Cleaned up backups older than $KEEP_DAYS days"
+echo "[$(date)] Cleaned up local backups older than $PRUNE_DAYS days"
 
 if [ -n "$FAILED" ]; then
   exit 1
