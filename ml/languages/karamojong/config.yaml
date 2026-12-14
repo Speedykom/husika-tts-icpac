@@ -1,0 +1,45 @@
+# Karamojong (kdj) training configuration, read by ml/notebooks/karamojong/*.ipynb.
+# Values are the ones the released Karamojong runs used. Credentials never go here:
+# the Hugging Face token comes from HF_TOKEN (see README.md).
+
+language: kdj
+main_speaker: K05            # the single-speaker voice (runs K1, K2) and the default voice elsewhere
+
+dataset:                     # collected recordings (private)
+  repo: speedykom-group/karamojong-speech-dataset-20261109
+  revision: 62d3193a655409e74ddd1fe61cc14d1ff1a56f6d
+  splits: [train, validation, test]
+  resplit:
+    ratios: [75, 20, 5]      # train, validation, test; by sentence, stratified by speaker
+    seed: 42
+
+open_dataset:                # Global Recordings Network audio, for the data-source benchmark
+  repo: speedykom-group/karamojong-speech-dataset
+  revision: 5772eafe9c4173b2cbe0c77cbff1fb2cd07bd176
+  holdout: {validation: 100, test: 150, seed: 1234}
+
+check:                       # notebook 01, steps 2 and 3
+  judges: [kdj, teo, luo]    # MMS-1B-all adapters: Karamojong, Ateso, Dholuo
+  seed: 1234
+  exclude_speakers:
+    K02: text-audio pairing shifted by +2 to +6 sentences in the source dataset
+
+training:                    # notebook 02
+  base: kdj                  # facebook/mms-tts-kdj via Coqui (tts_models/kdj/fairseq/vits)
+  batch_size: 16
+  save_step: 1000
+  seed: 54321                # Coqui Trainer's training_seed (its default, used by the released runs)
+  runs:
+    K1_kdj_K05_lr1e-4: {variant: single_K05, lr: 1.0e-4, epochs: 400, multi: false}
+    K2_kdj_K05_lr2e-5: {variant: single_K05, lr: 2.0e-5, epochs: 400, multi: false}
+    K3_kdj_all_lr1e-4: {variant: all_clean, lr: 1.0e-4, epochs: 141, multi: true}
+  benchmark_runs:            # same architecture and budget, only the data changes; run (b) is K3
+    BA_open_lr1e-4: {variant: open_all, lr: 1.0e-4, epochs: 47, multi: true}
+    BC_combined_lr1e-4: {variant: combined, lr: 1.0e-4, epochs: 35, multi: true}
+
+evaluation:                  # notebook 03
+  variant: all_clean         # every system is scored against the same reference files
+  seed: 1234                 # per sentence
+  noise_scale: 0.667
+  noise_scale_dp: 0.8
+  benchmark: {a: BA_open_lr1e-4, b: K3_kdj_all_lr1e-4, c: BC_combined_lr1e-4, step: 8000}

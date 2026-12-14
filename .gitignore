@@ -44,3 +44,6 @@ ratings/*.csv
 # Backups — created locally when testing backup.sh with DEPLOY_DIR=$(pwd).
 # On the server DEPLOY_DIR=/srv/husika, so these never appear in the repo.
 backups/
+
+# Karamojong notebooks: default working folder when run from a clone
+karamojong_work/
