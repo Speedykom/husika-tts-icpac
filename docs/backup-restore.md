@@ -322,6 +322,12 @@ Restore the safety copy the same way. Its uploads come back with it:
 sudo /srv/husika/scripts/restore.sh /srv/husika/backups/pre-restore_20261212_101500/husika.db
 ```
 
+If the safety copy also has `husika.db-wal` (the live DB had writes that were
+not yet in its main file, e.g. after an unclean shutdown), `restore.sh` merges
+it into the copy it restores, so those writes come back too. Keep the `-wal`
+next to `husika.db` in that folder; restoring only the `.db` would lose them.
+If the merge fails, the restore stops before any downtime.
+
 ### If a restore was interrupted
 
 If the server died (or the script was killed with `kill -9`) during a restore,
