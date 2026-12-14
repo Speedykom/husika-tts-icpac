@@ -197,6 +197,10 @@ STACK_DOWN=0
 DB_SWAP_STARTED=0
 OWN_UPLOADS_OLD=0
 RESTORE_TMP=$LIVE_DB.restore-tmp
+# The live DB's WAL/SHM are moved here (not deleted) right before the swap, so
+# a failed or interrupted swap can put them back. See move_sidecars_aside.
+SIDECARS=("$LIVE_DB-wal" "$LIVE_DB-shm")
+SIDECAR_OLD=.restore-old
 restore_applied() {
   [ "$DB_SWAP_STARTED" = 1 ] && [ ! -e "$RESTORE_TMP" ]
 }
@@ -208,6 +212,7 @@ on_exit() {
       STACK_DOWN=0
       echo "Interrupted after the restore was applied. Starting the stack."
       if [ "$OWN_UPLOADS_OLD" = 1 ]; then rm -rf "$UPLOADS_OLD" || true; fi
+      drop_old_sidecars
       docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d || true
     else
       abort_restore "restore interrupted or failed unexpectedly"
@@ -259,6 +264,16 @@ if [ -n "$UPLOADS_SNAPSHOT" ] && [ -e "$UPLOADS_OLD" ]; then
   echo "Check it, move it back to $LIVE_UPLOADS or delete it, then retry."
   exit 1
 fi
+# Same for the live DB's WAL/SHM set aside by an interrupted restore: they may
+# hold writes that are not in the DB file yet, so never delete them here.
+for sidecar in "${SIDECARS[@]}"; do
+  if [ -e "$sidecar$SIDECAR_OLD" ]; then
+    echo "ERROR: $sidecar$SIDECAR_OLD exists, left by an interrupted restore."
+    echo "If $LIVE_DB is the database from before that restore, move it back to"
+    echo "$sidecar; otherwise delete it. Then retry."
+    exit 1
+  fi
+done
 # Only a $UPLOADS_OLD this run created may be moved back or deleted below; a
 # DB-only restore leaves any leftover one alone.
 [ -n "$UPLOADS_SNAPSHOT" ] && OWN_UPLOADS_OLD=1
@@ -342,6 +357,40 @@ rollback_uploads() {
   fi
 }
 
+# Rename the live DB's WAL/SHM to *.restore-old. They must not stay next to the
+# restored DB (SQLite would replay the old WAL on top of it and corrupt it),
+# but deleting them would lose any writes not yet checkpointed into the DB
+# file if the swap then failed.
+move_sidecars_aside() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    if [ -e "$sidecar" ]; then
+      mv "$sidecar" "$sidecar$SIDECAR_OLD" || return 1
+    fi
+  done
+}
+
+# Put the set-aside WAL/SHM back next to the live DB. Returns non-zero if that
+# fails, in which case they are still in *.restore-old.
+rollback_sidecars() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    if [ -e "$sidecar$SIDECAR_OLD" ]; then
+      mv "$sidecar$SIDECAR_OLD" "$sidecar" || return 1
+    fi
+  done
+}
+
+# The restored DB is in place: the old WAL/SHM are no longer needed (they are
+# kept in the pre-restore_* safety copy).
+drop_old_sidecars() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    rm -f "$sidecar$SIDECAR_OLD" ||
+      echo "WARNING: could not remove $sidecar$SIDECAR_OLD; delete it before the next restore."
+  done
+}
+
 abort_restore() {
   # Don't let a second Ctrl+C interrupt the rollback, and don't run it twice.
   trap '' INT TERM HUP
@@ -349,6 +398,16 @@ abort_restore() {
   echo "ERROR: $1 — aborting."
   rm -f "$RESTORE_TMP" || true
   rm -rf "$UPLOADS_TMP" "$SAFETY_PARTIAL" || true
+  if ! rollback_sidecars; then
+    echo "ERROR: could not move the database's WAL/SHM back from"
+    echo "$LIVE_DB-wal$SIDECAR_OLD / -shm$SIDECAR_OLD."
+    echo "They may hold recent writes: move them back to $LIVE_DB-wal / -shm by hand"
+    echo "before starting the stack, or the app will run without those writes:"
+    echo "  docker compose -f $DEPLOY_DIR/docker-compose.yml up -d"
+    rollback_uploads ||
+      echo "ERROR: the live uploads are also still in $UPLOADS_OLD; move them back to $LIVE_UPLOADS."
+    exit 1
+  fi
   if ! rollback_uploads; then
     echo "ERROR: could not move $UPLOADS_OLD back to $LIVE_UPLOADS."
     echo "The live database was not modified, but the live uploads are in"
@@ -410,11 +469,14 @@ fi
 
 # The app runs SQLite in WAL mode. A -wal/-shm left by the old DB (e.g. after an
 # unclean shutdown) would be replayed on top of the restored file and corrupt
-# it, so remove them only now, right before swapping the file in.
-rm -f "$LIVE_DB"-wal "$LIVE_DB"-shm
+# it, so move them aside only now, right before swapping the file in. They are
+# put back if the swap fails, and deleted once it has succeeded.
+move_sidecars_aside ||
+  abort_restore "could not move $LIVE_DB's WAL/SHM aside"
 DB_SWAP_STARTED=1
 mv "$RESTORE_TMP" "$LIVE_DB" ||
   abort_restore "could not move $RESTORE_TMP into place"
+drop_old_sidecars
 # Both swaps succeeded; the old uploads are kept in $SAFETY_DIR/uploads.
 if [ "$OWN_UPLOADS_OLD" = 1 ]; then
   rm -rf "$UPLOADS_OLD" ||
