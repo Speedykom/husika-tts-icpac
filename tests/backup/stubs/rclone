@@ -4,7 +4,9 @@
 # $RCLONE_CONFIG exist, as with the real tool. Supports the subcommands the
 # scripts use: listremotes, copy (incl. --files-from), copyto, lsf (--include)
 # and delete (--include, --min-age Nd). Every call is logged to $STUB_LOG.
-# Fails (exit 1) when any argument matches $FAIL_RCLONE (a glob).
+# Fails (exit 1) when any argument matches $FAIL_RCLONE (a glob). With
+# $RCLONE_MANY_REMOTES, listremotes prints many more remotes after the real
+# ones, so a reader that stops early (grep -q) makes it die of SIGPIPE.
 echo "rclone $*" >>"$STUB_LOG"
 if [ -n "${FAIL_RCLONE:-}" ]; then
   for a in "$@"; do
@@ -43,7 +45,13 @@ path() {
   esac
 }
 case $cmd in
-  listremotes) sed -n 's/^\[\(.*\)\]$/\1:/p' "$RCLONE_CONFIG" ;;
+  listremotes)
+    sed -n 's/^\[\(.*\)\]$/\1:/p' "$RCLONE_CONFIG"
+    if [ -n "${RCLONE_MANY_REMOTES:-}" ]; then
+      i=0
+      while [ $i -lt 20000 ]; do echo "extra-remote-$i:"; i=$((i + 1)); done
+    fi
+    ;;
   copy)
     src=$(path "${args[0]}") dst=$(path "${args[1]}")
     mkdir -p "$dst"

@@ -399,6 +399,29 @@ unset_env OFFSITE_REMOTE
 restore --from-offsite "husika_$ts.db" > out15c.txt 2>&1; rc=$?
 check "missing config: clear error" "[ $rc = 1 ] && grep -q 'OFFSITE_REMOTE is not set' out15c.txt"
 
+echo "== 16. options after the backup name; extra arguments"
+new_deploy
+backup > out16a.txt 2>&1
+db=$(last "$(B)"/husika_*.db); ts=${db##*/husika_}; ts=${ts%.db}
+: > "$STUB_LOG"
+restore "$db" --dry-run > out16b.txt 2>&1; rc=$?
+check "<file> --dry-run is a dry run" "[ $rc = 0 ] && grep -q 'Nothing live was changed' out16b.txt && ! grep -q compose '$STUB_LOG'"
+restore --from-offsite "husika_$ts.db" --dry-run > out16c.txt 2>&1; rc=$?
+check "--from-offsite <name> --dry-run is a dry run" "[ $rc = 0 ] && grep -q 'Nothing live was changed' out16c.txt && ! grep -q compose '$STUB_LOG'"
+restore "$db" "$db" > out16d.txt 2>&1; rc=$?
+check "two backup names: usage error, no downtime" "[ $rc = 1 ] && grep -q 'expected one backup' out16d.txt && ! grep -q compose '$STUB_LOG'"
+
+echo "== 17. failed manifest listing aborts the off-server restore"
+: > "$STUB_LOG"
+FAIL_RCLONE='*/manifests' restore --from-offsite "husika_$ts.db" > out17.txt 2>&1; rc=$?
+check "aborts before downtime" "[ $rc = 1 ] && grep -q 'could not list' out17.txt && ! grep -q compose '$STUB_LOG'"
+check "does not fall back to a DB-only restore" "! grep -q 'only the DB will be restored' out17.txt"
+
+echo "== 18. remote check survives a long listremotes (no SIGPIPE)"
+: > "$CURL_LOG"; next_second
+RCLONE_MANY_REMOTES=1 backup > out18.txt 2>&1; rc=$?
+check "backup exit 0" "[ $rc = 0 ] && ! grep -q 'is not defined' out18.txt"
+
 echo
 echo "PASSED $PASS  FAILED $FAIL"
 if [ "$FAIL" = 0 ]; then

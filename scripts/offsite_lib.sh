@@ -71,8 +71,14 @@ offsite_check() {
   if [ -n "$(find "$RCLONE_CONFIG" \( -perm -004 -o -perm -040 \) 2>/dev/null)" ]; then
     echo "WARNING: $RCLONE_CONFIG holds credentials but is readable by others; run: chmod 600 $RCLONE_CONFIG"
   fi
-  local remote=${OFFSITE_REMOTE%%:*}
-  if ! rclone listremotes 2>/dev/null | grep -qFx "$remote:"; then
+  # Capture the list, then match it: with pipefail, `rclone listremotes |
+  # grep -q` fails at random when grep exits early and rclone gets SIGPIPE.
+  local remote=${OFFSITE_REMOTE%%:*} remotes
+  if ! remotes=$(rclone listremotes 2>/dev/null); then
+    echo "ERROR: rclone could not read $RCLONE_CONFIG (rclone listremotes failed)."
+    return 1
+  fi
+  if ! grep -qFx "$remote:" <<<"$remotes"; then
     echo "ERROR: rclone remote '$remote' is not defined in $RCLONE_CONFIG."
     return 1
   fi

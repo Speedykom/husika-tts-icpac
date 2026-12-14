@@ -34,18 +34,28 @@ usage() {
   echo "                  then stop. No downtime and nothing live is changed."
 }
 
+# Options may come before or after the backup name: `restore.sh <file>
+# --dry-run` must never fall through to a real restore. More than one backup
+# name is an error, for the same reason.
 FROM_OFFSITE=0
 DRY_RUN=0
+POSITIONAL=()
 while [ $# -gt 0 ]; do
   case $1 in
     --from-offsite) FROM_OFFSITE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
-    --) shift; break ;;
+    --) shift; POSITIONAL+=("$@"); break ;;
     -*) echo "ERROR: unknown option $1"; usage; exit 1 ;;
-    *) break ;;
+    *) POSITIONAL+=("$1"); shift ;;
   esac
 done
+if [ "${#POSITIONAL[@]}" -gt 1 ]; then
+  echo "ERROR: expected one backup, got ${#POSITIONAL[@]}: ${POSITIONAL[*]}"
+  usage
+  exit 1
+fi
+set -- "${POSITIONAL[@]+"${POSITIONAL[@]}"}"
 
 if [ "$FROM_OFFSITE" = 1 ]; then
   # shellcheck source=scripts/offsite_lib.sh
@@ -87,8 +97,14 @@ if [ "$FROM_OFFSITE" = 1 ]; then
     mkdir -p "$FETCH_DIR" || return 1
     echo "Downloading $OFFSITE_REMOTE/db/$name ..."
     rclone copyto --retries 3 "$OFFSITE_REMOTE/db/$name" "$FETCH_DIR/$name" || return 1
-    if ! rclone lsf --files-only --include "uploads_$ts.txt" "$OFFSITE_REMOTE/manifests" |
-      grep -qFx "uploads_$ts.txt"; then
+    # List first, then match: a listing that fails (network, auth) must abort
+    # the restore, not be read as "this backup has no uploads".
+    local listing
+    if ! listing=$(rclone lsf --files-only --include "uploads_$ts.txt" "$OFFSITE_REMOTE/manifests"); then
+      echo "ERROR: could not list $OFFSITE_REMOTE/manifests to find this backup's uploads."
+      return 1
+    fi
+    if ! grep -qFx "uploads_$ts.txt" <<<"$listing"; then
       echo "No uploads manifest for this backup off the server: only the DB will be restored."
       return 0
     fi
