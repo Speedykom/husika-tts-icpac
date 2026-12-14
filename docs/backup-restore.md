@@ -37,6 +37,8 @@ backups/
 - If the uploads copy fails, the DB backup is kept and the script exits
   non-zero. Old backups are still pruned, but the newest snapshot and its DB
   are always kept (see Retention), so the last good snapshot is never deleted.
+- Only one run at a time: a run waits (up to an hour) for an earlier one to
+  finish, using `flock` on `backups/.backup.lock`.
 - The run is then copied off the server and a health check is pinged. See
   [Off-server copies and alerts](#off-server-copies-and-alerts).
 
@@ -53,6 +55,11 @@ backups/
 Pruning runs even when the uploads snapshot fails (for example, if `rsync` is
 missing): the DB backup is still saved, the run exits with an error, and the
 disk does not fill up with DB backups that are never deleted.
+
+While the off-server copy fails, local DB backups and snapshots are kept
+longer, up to `BACKUP_MAX_KEEP_DAYS` (default 30), so they are not deleted
+before they have left the server. Past that hard limit they are deleted
+anyway so the disk can't fill, and the alert says so.
 
 Off-server copies have their own retention, `OFFSITE_KEEP_DAYS` (see below).
 
@@ -99,10 +106,12 @@ there. rclone verifies each file's checksum after upload.
   `uploads/` pool is not pruned: kept DB backups point into it, and it only
   grows by what `data/uploads/` grows.
 - **Failures.** If the copy fails (or the config is missing or wrong), the
-  local backup is kept, nothing is pruned locally or off the server, the run
-  exits non-zero and an alert is sent. Local backups are therefore never
-  deleted before they have left the server. If only the uploads snapshot
-  failed, the DB is still copied off the server.
+  local backup is kept, nothing is pruned off the server, the run exits
+  non-zero and an alert is sent. Local backups are kept up to
+  `BACKUP_MAX_KEEP_DAYS` (default 30) instead of `BACKUP_KEEP_DAYS`, so they
+  are not deleted before they have left the server unless the copy has been
+  failing for that long. If only the uploads snapshot failed, the DB is still
+  copied off the server.
 
 ### Alerts (dead-man's switch)
 
@@ -292,7 +301,8 @@ means it can't be used. Drop `--dry-run` to restore it; from then on it is a
 normal restore (safety copy, swap, health wait). `offsite-restore_*` folders
 are pruned with the local backups after `BACKUP_KEEP_DAYS`.
 
-`--dry-run` also works on a local backup file.
+`--dry-run` also works on a local backup file, and may come before or after
+the backup name.
 
 ### Older backups without uploads
 
@@ -351,8 +361,8 @@ sudo apt-get install -y rsync rclone curl
 
 Without `rsync`, the nightly DB backup still runs and old backups are still
 pruned, but each run logs an error and saves no uploads snapshot. Settings
-such as `BACKUP_KEEP_DAYS`, `CONTAINER`, `DB_PATH`, `OFFSITE_*`,
-`RCLONE_CONFIG` and `HEALTHCHECK_URL` are read from
+such as `BACKUP_KEEP_DAYS`, `BACKUP_MAX_KEEP_DAYS`, `CONTAINER`, `DB_PATH`,
+`OFFSITE_*`, `RCLONE_CONFIG` and `HEALTHCHECK_URL` are read from
 `/srv/husika/.env` on every run, so changing them needs no reinstall. None of
 them is put on the cron line.
 
