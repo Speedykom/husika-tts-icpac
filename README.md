@@ -157,10 +157,9 @@ husika-tts-icpac/
 │       └── *_vits_engine.py       # Turkana, Karamojong, Pokot, Toposa voices
 ├── web-ui/index.html              # Review web app (/ui)
 ├── languages/
-│   ├── languages.yaml             # Language config (single source of truth)
-│   └── test_warnings.yaml         # 5 test warnings per language for reviews
+│   └── languages.yaml             # Language config (single source of truth)
 ├── scripts/                       # Entrypoint, prewarm, API key, backup, restore, cron
-├── docs/                          # Backup/restore, workshop guide, slides
+├── docs/                          # Backup and restore guides
 ├── tests/
 ├── docker-compose.yml, Caddyfile, Dockerfile
 ├── pyproject.toml, uv.lock
@@ -301,8 +300,6 @@ To add a language: add an entry to `languages/languages.yaml` and ensure an engi
 ## Documentation and related repositories
 
 - [`docs/backup-restore.md`](docs/backup-restore.md): nightly backups, restore and retention
-- [`docs/workshop-test-warnings.md`](docs/workshop-test-warnings.md): the five test warnings per language used in native-speaker reviews
-- [`docs/slides/husika-progress-deck.md`](docs/slides/husika-progress-deck.md): progress update on the fine-tuned low-resource voices (November 2026)
 - `github.com/Speedykom/husika-tts-mobile`: reference mobile app with online cloud voices and offline Piper and eSpeak NG voices
 
 ---
