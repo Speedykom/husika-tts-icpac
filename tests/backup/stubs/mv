@@ -11,7 +11,15 @@ if [ -n "${FAIL_MV:-}" ] && [[ $1 == $FAIL_MV ]]; then
 fi
 if [ -n "${KILL_MV:-}" ] && [[ $1 == $KILL_MV ]]; then
   "$REAL_MV" "$@"; rc=$?
-  kill -TERM "$PPID"
+  # $KILL_READER (a pid file): first kill the process reading the script's
+  # output and wait until it is gone, so the script has no terminal left, as
+  # when an SSH session drops. $KILL_SIGNAL picks the signal (default TERM).
+  if [ -n "${KILL_READER:-}" ]; then
+    reader=$(cat "$KILL_READER")
+    kill "$reader"
+    while kill -0 "$reader" 2>/dev/null; do :; done
+  fi
+  kill -"${KILL_SIGNAL:-TERM}" "$PPID"
   exit "$rc"
 fi
 exec "$REAL_MV" "$@"

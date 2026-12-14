@@ -276,6 +276,9 @@ interrupted (Ctrl+C, a dropped SSH session, `kill`), the restore aborts. Any
 partial swap is undone, the live DB and uploads are left as they were, and
 the stack is started again on them. If the interruption comes after the
 restored DB was swapped in, the restore is kept and the stack is started.
+When the SSH session drops, there is no terminal left to report to, so the
+rest of the output (what was rolled back or kept) goes to
+`/srv/husika/restore-interrupted.log`. Read it after reconnecting.
 
 If putting the live uploads back fails, the script says so, leaves the stack
 down and tells you where the uploads are (`data/uploads.pre-restore/`), so

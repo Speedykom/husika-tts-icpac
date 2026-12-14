@@ -227,6 +227,34 @@ check "stack left down" "! sed -n '/compose.* down/,\$p' '$STUB_LOG' | grep -q '
 check "live uploads kept in uploads.pre-restore" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads.pre-restore')\" = \"\$live_up\" ]"
 rm -rf "$DEPLOY_DIR/data/uploads"; "$REAL_MV" "$DEPLOY_DIR/data/uploads.pre-restore" "$DEPLOY_DIR/data/uploads"
 
+echo "== 5g. SSH session drops mid-restore: rollback still runs with no terminal"
+# The output goes through a pipe to a reader that the mv stub kills, right
+# before it sends SIGHUP, once the live uploads have been swapped out. After
+# that every write fails: with SIGPIPE (output over a pipe), or with a plain
+# write error when SIGPIPE is ignored (as on a hung-up terminal, EIO).
+for mode in sigpipe write-error; do
+  sql "$DEPLOY_DIR/data/husika.db" "UPDATE ratings SET comment='live-hup-$mode' WHERE phrase='p1'"
+  live_db=$(sql "$DEPLOY_DIR/data/husika.db" "SELECT comment FROM ratings WHERE phrase='p1'")
+  live_up=$(tree_sum "$DEPLOY_DIR/data/uploads")
+  : > "$STUB_LOG"; rm -f "$DEPLOY_DIR/restore-interrupted.log"; next_second
+  fifo=$WORK/out5g-$mode.fifo; mkfifo "$fifo"
+  cat <"$fifo" >"out5g-$mode.txt" & echo $! >"$WORK/reader.pid"
+  if [ "$mode" = write-error ]; then
+    (trap '' PIPE
+      KILL_MV='*uploads.restore-tmp' KILL_SIGNAL=HUP KILL_READER=$WORK/reader.pid \
+        restore "$db2" >"$fifo" 2>&1)
+  else
+    KILL_MV='*uploads.restore-tmp' KILL_SIGNAL=HUP KILL_READER=$WORK/reader.pid \
+      restore "$db2" >"$fifo" 2>&1
+  fi
+  rm -f "$fifo"
+  check "[$mode] stack brought back up" "tail -n1 '$STUB_LOG' | grep -q 'compose.* up -d'"
+  check "[$mode] live uploads rolled back" "[ \"\$(tree_sum '$DEPLOY_DIR/data/uploads')\" = \"\$live_up\" ]"
+  check "[$mode] live DB untouched" "[ \"\$(sql '$DEPLOY_DIR/data/husika.db' \"SELECT comment FROM ratings WHERE phrase='p1'\")\" = '$live_db' ]"
+  check "[$mode] no tmp/old dirs left" "[ ! -e '$DEPLOY_DIR/data/uploads.restore-tmp' ] && [ ! -e '$DEPLOY_DIR/data/uploads.pre-restore' ] && [ ! -e '$DEPLOY_DIR/data/husika.db.restore-tmp' ]"
+  check "[$mode] what happened is in restore-interrupted.log" "grep -q 'session dropped' '$DEPLOY_DIR/restore-interrupted.log' && grep -q 'aborting' '$DEPLOY_DIR/restore-interrupted.log'"
+done
+
 echo "== 6. pruning"
 old=200001010000
 cp "$db1" "$(B)/husika_20000101_000000.db"
