@@ -495,6 +495,13 @@ safety=$(last "$(B)"/pre-restore_*)
 check "successful restore: old WAL not replayed onto the restored DB" "[ $rc = 0 ] && ! has_row w1 && ! has_row w3"
 check "successful restore: no *.restore-old left" "[ \$(count '$DEPLOY_DIR'/data/*.restore-old) = 0 ]"
 check "successful restore: safety copy has the old WAL" "[ -s '$safety/husika.db-wal' ]"
+safety_sum=$(tree_sum "$safety")
+: > "$STUB_LOG"; next_second
+restore "$safety/husika.db" > out20g.txt 2>&1; rc=$?
+check "undo from the safety copy: WAL merged in" "[ $rc = 0 ] && grep -q 'Merged .*husika.db-wal' out20g.txt"
+check "undo: the WAL-only rows are back in the live DB" "has_row w1 && has_row w2 && has_row w3"
+check "undo: the rows are in the DB file itself, no -wal needed" "in_db_file w1 && in_db_file w3"
+check "undo: the safety copy is left exactly as it was" "[ \"\$(tree_sum '$safety')\" = \"\$safety_sum\" ]"
 
 echo
 echo "PASSED $PASS  FAILED $FAIL"

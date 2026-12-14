@@ -185,8 +185,37 @@ PY
   fi
 }
 
-# Check a scratch copy: opening a WAL-mode DB creates -wal/-shm sidecars, which
-# we don't want left next to the backup file itself.
+# merge_wal <db>: fold <db>-wal into <db> (a full checkpoint), so the DB file
+# alone holds every write. Returns non-zero if that can't be done or confirmed.
+merge_wal() {
+  local f=$1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$f" <<'PY' || return 1
+import sqlite3, sys
+try:
+    con = sqlite3.connect(sys.argv[1])
+    busy, logged, done = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    con.close()
+    ok = busy == 0 and logged == done
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+  elif command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE)' |
+      awk -F'|' '{ exit !($1 == 0 && $2 == $3) }' || return 1
+  else
+    echo "ERROR: python3 or sqlite3 is needed to read $f's -wal file."
+    return 1
+  fi
+  # Closing the last connection removes the -wal; a non-empty one left over
+  # would mean writes that are still not in the DB file.
+  [ ! -s "$f-wal" ]
+}
+
+# Restore from a scratch copy, never from the backup file in place: opening a
+# WAL-mode DB creates -wal/-shm sidecars, which we don't want left next to the
+# backup file itself. The same copy is validated, checked and swapped in.
 CHECK_DIR=$(mktemp -d)
 # Set while the stack is down (see on_exit). DB_SWAP_STARTED is set right
 # before the restored DB is renamed into place: once that rename has happened
@@ -224,6 +253,20 @@ trap on_exit EXIT
 # back and starts the stack again, instead of leaving the site down.
 trap 'exit 130' INT TERM HUP
 cp "$BACKUP_FILE" "$CHECK_DIR/check.db"
+# A pre-restore_* safety copy keeps the live DB's -wal from before that restore
+# (only after an unclean shutdown). It may hold writes that are not in the DB
+# file yet, so undoing the restore must bring them back: merge it into the copy.
+# Nightly backups never have one (the SQLite backup API writes a complete file).
+if [ -s "$BACKUP_FILE-wal" ]; then
+  cp "$BACKUP_FILE-wal" "$CHECK_DIR/check.db-wal"
+  if ! merge_wal "$CHECK_DIR/check.db"; then
+    echo "ERROR: could not merge $BACKUP_FILE-wal into the database."
+    echo "It holds writes that are not in $BACKUP_FILE, so restoring the file alone"
+    echo "would lose them — refusing to restore."
+    exit 1
+  fi
+  echo "Merged $BACKUP_FILE-wal (writes not yet in the DB file) into the restored copy."
+fi
 if ! validate_sqlite "$CHECK_DIR/check.db"; then
   echo "ERROR: $BACKUP_FILE failed SQLite validation — refusing to restore."
   exit 1
@@ -446,7 +489,8 @@ if [ -d "$SAFETY_PARTIAL" ]; then
   echo "Previous database and uploads saved to: $SAFETY_DIR"
 fi
 
-cp "$BACKUP_FILE" "$RESTORE_TMP" ||
+# The validated copy, which includes any -wal merged into it above.
+cp "$CHECK_DIR/check.db" "$RESTORE_TMP" ||
   abort_restore "could not copy $BACKUP_FILE to $RESTORE_TMP"
 
 if [ -n "$UPLOADS_SNAPSHOT" ]; then
