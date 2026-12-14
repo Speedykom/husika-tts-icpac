@@ -110,6 +110,24 @@ _TEST_API_KEY = "test-api-key"
 _AUTH = {"X-API-Key": _TEST_API_KEY}
 
 
+class _FakeEngine:
+    """Stands in for a real engine so endpoint tests don't run synthesis."""
+
+    name = "fake"
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    async def synthesize(self, text: str, language_code: str, speed: float = 1.0):
+        self.calls.append(language_code)
+        return {
+            "audio_base64": "UklGRg==",
+            "format": "wav",
+            "sample_rate": 22050,
+            "engine": self.name,
+        }
+
+
 class TestTTSEndpoint:
     @pytest.fixture(autouse=True)
     def _api_key(self, monkeypatch):
@@ -128,7 +146,17 @@ class TestTTSEndpoint:
         )
         assert r.status_code == 422
 
-    def test_falls_back_to_english_for_unknown_language(self):
+    def test_falls_back_to_english_for_unknown_language(self, monkeypatch):
+        # Keep the real routing but stub synthesis: the English fallback uses
+        # Piper, which would load (and on a cold cache download) a model. The
+        # router's own fallback is covered in TestEngineRouter.
+        fake = _FakeEngine()
+        real_select = server.router.select_engine
+        monkeypatch.setattr(
+            server.router,
+            "select_engine",
+            lambda code: (fake, real_select(code)[1]),
+        )
         r = client.post(
             "/tts",
             headers=_AUTH,
@@ -139,6 +167,7 @@ class TestTTSEndpoint:
         )
         assert r.status_code == 200
         assert r.json()["lang_code"] == "zzz"
+        assert fake.calls == ["en"]
 
     def test_rejects_invalid_speed(self):
         r = client.post(
