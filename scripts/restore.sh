@@ -88,6 +88,10 @@ restore_applied() {
   [ "$DB_SWAP_STARTED" = 1 ] && [ ! -e "$RESTORE_TMP" ]
 }
 on_exit() {
+  # From here on nothing may stop the cleanup: a failing echo (no terminal
+  # left, see on_hup) or rm must not end the script before the stack is up.
+  set +e
+  trap '' PIPE
   rm -rf "$CHECK_DIR"
   if [ "$STACK_DOWN" = 1 ]; then
     if restore_applied; then
@@ -102,9 +106,21 @@ on_exit() {
   fi
 }
 trap on_exit EXIT
-# Ctrl+C, a dropped SSH session or a kill: exit through on_exit, which rolls
-# back and starts the stack again, instead of leaving the site down.
-trap 'exit 130' INT TERM HUP
+# A dropped SSH session (SIGHUP) takes the terminal with it: every later write
+# fails (a write error, or SIGPIPE when the output goes over a pipe), and under
+# `set -e` the first echo of the rollback would end the script, leaving the
+# site down. Send the output to a log file instead, then roll back as usual.
+INTERRUPT_LOG=$DEPLOY_DIR/restore-interrupted.log
+on_hup() {
+  trap '' PIPE
+  exec >>"$INTERRUPT_LOG" 2>&1 || exec >/dev/null 2>&1
+  echo "[$(date)] restore.sh $*: the SSH session dropped (SIGHUP)."
+  exit 129
+}
+trap 'on_hup "$BACKUP_FILE"' HUP
+# Ctrl+C or a kill: exit through on_exit, which rolls back and starts the
+# stack again, instead of leaving the site down.
+trap 'exit 130' INT TERM
 cp "$BACKUP_FILE" "$CHECK_DIR/check.db"
 if ! validate_sqlite "$CHECK_DIR/check.db"; then
   echo "ERROR: $BACKUP_FILE failed SQLite validation — refusing to restore."
@@ -216,7 +232,10 @@ rollback_uploads() {
 
 abort_restore() {
   # Don't let a second Ctrl+C interrupt the rollback, and don't run it twice.
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP PIPE
+  # Every step below checks its own result: a failing echo (no terminal left)
+  # must not end the script before the rollback and `up -d` have run.
+  set +e
   STACK_DOWN=0
   echo "ERROR: $1 — aborting."
   rm -f "$RESTORE_TMP" || true
