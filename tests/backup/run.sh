@@ -471,6 +471,66 @@ wait "$holder"; next_second
 BACKUP_LOCK_WAIT=10 backup > out19b.txt 2>&1; rc=$?
 check "runs normally once the lock is free" "[ $rc = 0 ]"
 
+echo "== 20. live DB has un-checkpointed WAL writes: a failed restore keeps them"
+new_deploy
+backup > out20a.txt 2>&1
+db=$(last "$(B)"/husika_*.db)
+# wal_row: write a rating that only lives in the -wal (no checkpoint, process
+# exits without closing), as after an unclean app shutdown.
+wal_row() {
+  python3 -c 'import os, sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("INSERT INTO ratings VALUES (?,?,?,5,?,?,NULL)", ("wal", "toq", sys.argv[2], "", "tw")); c.commit()
+os._exit(0)' "$DEPLOY_DIR/data/husika.db" "$1"
+}
+# has_row <phrase>: read through the WAL without checkpointing it (a read-only
+# connection can't checkpoint, so the -wal stays as it is).
+has_row() {
+  [ "$(python3 -c 'import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+print(c.execute("SELECT count(*) FROM ratings WHERE phrase=?", (sys.argv[2],)).fetchone()[0])' "$DEPLOY_DIR/data/husika.db" "$1")" = 1 ]
+}
+# in_db_file <phrase>: is the row in the main DB file alone, ignoring the WAL?
+in_db_file() {
+  [ "$(python3 -c 'import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?immutable=1", uri=True)
+print(c.execute("SELECT count(*) FROM ratings WHERE phrase=?", (sys.argv[2],)).fetchone()[0])' "$DEPLOY_DIR/data/husika.db" "$1")" = 1 ]
+}
+wal_row w1
+check "setup: row is only in the -wal" "[ -s '$DEPLOY_DIR/data/husika.db-wal' ] && has_row w1 && ! in_db_file w1"
+: > "$STUB_LOG"; next_second
+FAIL_MV='*husika.db.restore-tmp' restore "$db" > out20b.txt 2>&1; rc=$?
+check "DB swap fails: aborts" "[ $rc != 0 ] && grep -q 'were not modified' out20b.txt"
+check "DB swap fails: WAL-only row still in the live DB" "has_row w1 && ! in_db_file w1"
+check "DB swap fails: no *.restore-old left, stack up" "[ \$(count '$DEPLOY_DIR'/data/*.restore-old) = 0 ] && tail -n1 '$STUB_LOG' | grep -q 'compose.* up -d'"
+wal_row w2; : > "$STUB_LOG"; next_second
+KILL_MV='*husika.db-wal' restore "$db" > out20c.txt 2>&1; rc=$?
+check "interrupted after the WAL was set aside: rolled back" "[ $rc != 0 ] && grep -q interrupted out20c.txt && has_row w1 && has_row w2"
+check "interrupted: no *.restore-old left" "[ \$(count '$DEPLOY_DIR'/data/*.restore-old) = 0 ]"
+wal_row w3; : > "$STUB_LOG"; next_second
+FAIL_MV='*@(husika.db.restore-tmp|husika.db-wal.restore-old)' restore "$db" > out20d.txt 2>&1; rc=$?
+check "WAL can't be put back: says so, stack left down" "[ $rc != 0 ] && grep -q 'move them back' out20d.txt && ! grep -q 'were not modified' out20d.txt && ! sed -n '/compose.* down/,\$p' '$STUB_LOG' | grep -q 'up -d'"
+check "WAL can't be put back: kept in husika.db-wal.restore-old" "[ -s '$DEPLOY_DIR/data/husika.db-wal.restore-old' ]"
+: > "$STUB_LOG"
+restore "$db" > out20e.txt 2>&1; rc=$?
+check "leftover *.restore-old blocks the next restore before downtime" "[ $rc != 0 ] && grep -q 'restore-old exists' out20e.txt && ! grep -q compose '$STUB_LOG'"
+"$REAL_MV" "$DEPLOY_DIR/data/husika.db-wal.restore-old" "$DEPLOY_DIR/data/husika.db-wal"
+[ -e "$DEPLOY_DIR/data/husika.db-shm.restore-old" ] && "$REAL_MV" "$DEPLOY_DIR/data/husika.db-shm.restore-old" "$DEPLOY_DIR/data/husika.db-shm"
+check "setup: rows back after moving the WAL back by hand" "has_row w3"
+: > "$STUB_LOG"; next_second
+restore "$db" > out20f.txt 2>&1; rc=$?
+safety=$(last "$(B)"/pre-restore_*)
+check "successful restore: old WAL not replayed onto the restored DB" "[ $rc = 0 ] && ! has_row w1 && ! has_row w3"
+check "successful restore: no *.restore-old left" "[ \$(count '$DEPLOY_DIR'/data/*.restore-old) = 0 ]"
+check "successful restore: safety copy has the old WAL" "[ -s '$safety/husika.db-wal' ]"
+safety_sum=$(tree_sum "$safety")
+: > "$STUB_LOG"; next_second
+restore "$safety/husika.db" > out20g.txt 2>&1; rc=$?
+check "undo from the safety copy: WAL merged in" "[ $rc = 0 ] && grep -q 'Merged .*husika.db-wal' out20g.txt"
+check "undo: the WAL-only rows are back in the live DB" "has_row w1 && has_row w2 && has_row w3"
+check "undo: the rows are in the DB file itself, no -wal needed" "in_db_file w1 && in_db_file w3"
+check "undo: the safety copy is left exactly as it was" "[ \"\$(tree_sum '$safety')\" = \"\$safety_sum\" ]"
+
 echo
 echo "PASSED $PASS  FAILED $FAIL"
 if [ "$FAIL" = 0 ]; then
