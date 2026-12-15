@@ -1,0 +1,25 @@
+#!/bin/bash
+# Test stub: fail when the first argument matches $FAIL_MV (a glob), else run
+# the real mv. Used to make restore.sh's final DB rename fail. With $KILL_MV,
+# run the real mv and then send SIGTERM to the calling script, as if the
+# operator pressed Ctrl+C (or the SSH session dropped) during that rename.
+# shellcheck disable=SC2053  # $FAIL_MV / $KILL_MV are globs on purpose
+shopt -s extglob  # allow @(a|b) to fail more than one rename
+if [ -n "${FAIL_MV:-}" ] && [[ $1 == $FAIL_MV ]]; then
+  echo "stub mv: injected failure on $1" >&2
+  exit 1
+fi
+if [ -n "${KILL_MV:-}" ] && [[ $1 == $KILL_MV ]]; then
+  "$REAL_MV" "$@"; rc=$?
+  # $KILL_READER (a pid file): first kill the process reading the script's
+  # output and wait until it is gone, so the script has no terminal left, as
+  # when an SSH session drops. $KILL_SIGNAL picks the signal (default TERM).
+  if [ -n "${KILL_READER:-}" ]; then
+    reader=$(cat "$KILL_READER")
+    kill "$reader"
+    while kill -0 "$reader" 2>/dev/null; do :; done
+  fi
+  kill -"${KILL_SIGNAL:-TERM}" "$PPID"
+  exit "$rc"
+fi
+exec "$REAL_MV" "$@"
