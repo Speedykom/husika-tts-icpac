@@ -1,0 +1,63 @@
+# Turkana (tuv) training configuration, read by ml/notebooks/turkana/*.ipynb.
+# Values are the ones the released Turkana runs used (10 Nov 2026 benchmark).
+# Credentials never go here: the Hugging Face token comes from the Modal secret
+# `hf-husika` (key HF_TOKEN), or from HF_TOKEN when run outside Modal (see README.md).
+
+language: tuv
+main_speaker: T05            # default voice of the collected-data model (tuv-col)
+
+dataset:                     # collected recordings (private)
+  repo: speedykom-group/turkana-speech-dataset-20261109
+  revision: fc0e1f43b1509f9eed0b4837c14edabc7cd31166
+  splits: [train, validation, test]     # published split: 1,320 / 100 / 100 clips, by sentence, seed 1234
+  sentences: 1520
+  speakers: [T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14]
+
+open_dataset:                # Global Recordings Network audio, for the data-source benchmark
+  repo: speedykom-group/turkana-speech-dataset-v2
+  revision: c385ddb62ac59cebb0d29ecc992e2ba386782986
+  config: clean
+  speaker: GRN               # one pseudo speaker for the whole set
+  holdout: {validation: 100, test: 150, seed: 1234}
+
+check:                       # notebook 01, steps 2 and 3
+  check_by_ear:              # a clip is flagged when its length does not fit its text
+    chars_per_second_below: 4
+    chars_per_second_above: 25
+  noisy_speaker:             # per speaker: median over clips of (p95 - p10) of 20 ms frame energy, dB
+    dynamic_range_below_db: 33
+  # Written down from the 9 Nov 2026 measurement (about 30 dB against 35 to 49 dB for the others).
+  # 01_data recomputes it and fails if this list differs from what it finds.
+  exclude_speakers: [T01, T07, T09, T11]     # left out of the `clean` variant only
+
+prep:                        # notebook 01, step 4 (same for every variant)
+  trim_top_db: 45            # gentle: keeps whispered word endings
+  pad_seconds: 0.15
+  loudness_lufs: -23.0
+  peak_limit: 0.95
+
+training:                    # notebook 02
+  base: kdj                  # facebook/mms-tts-kdj via Coqui (tts_models/kdj/fairseq/vits)
+  batch_size: 16
+  save_step: 1000
+  seed: 54321                # Coqui Trainer default; the original runs did not set it, and
+                             # tuv_run.json records it from now on
+  runs:
+    T1_all:   {variant: all,   lr: 1.0e-4, epochs: 130, multi: true}    # collected, 14 speakers: served as tuv-col
+    T2_clean: {variant: clean, lr: 1.0e-4, epochs: 130, multi: true}    # collected without the four noisy speakers
+    B_open:   {variant: open,  lr: 1.0e-4, epochs: 52,  multi: true}    # open data, one voice: served as tuv-open
+    B_comb:   {variant: comb,  lr: 1.0e-4, epochs: 37,  multi: true}    # open + collected, 15 voices
+  # B_* read from runs/B_open/tuv_run.json and runs/B_comb/tuv_run.json in
+  # speedykom-group/turkana-repo-2026-11-10 (private benchmark repo).
+
+evaluation:                  # notebook 03
+  judge: omnilingual CTC-1B  # CPU; not trained on Turkana, so CER is a rough guide only
+  step: 10000                # the checkpoint scored and published for every run
+  test_sentences: {collected: 70, open: 150}
+  benchmark: {a: B_open, b: T1_all, c: B_comb}
+
+release:                     # ml/common/release.py
+  model_repo_prefix: speedykom-group/turkana-mms-vits
+  voices:
+    tuv-open: {run: B_open, step: 10000, repo: turkana-mms-vits-open-v1}
+    tuv-col: {run: T1_all, step: 10000, repo: turkana-mms-vits-collected-v1}

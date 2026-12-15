@@ -26,13 +26,12 @@ import base64
 import json
 import logging
 import os
-import re
 import threading
-import unicodedata
 from pathlib import Path
 
 import numpy as np
 
+from ..text import turkana as turkana_text
 from .base import TTSEngine
 from .coqui_vits_engine import CoquiVitsEngine
 from .toposa_vits_engine import _parse_models
@@ -54,33 +53,14 @@ REPO_FILES = [
 
 TURKANA_MODELS: dict[str, dict] = _parse_models(os.environ.get("TURKANA_MODELS", ""))
 
-# Turkana digraphs are written as single symbols, as during training. The order
-# matters and matches the training code: sh, th, ch, then ng.
-_DIGRAPHS = (("sh", "ʃ"), ("th", "θ"), ("ch", "c"), ("ng", "ŋ"))
-# Apostrophe variants become ``'``. ``x`` is not in the model vocabulary (no
-# training sentence had it), so it is spelled out as ``ks``.
-_CHAR_MAP = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "x": "ks"})
-
 
 def normalise_text(text: str) -> str:
     """Normalise Turkana text as during training.
 
-    Only symbols of the model vocabulary are kept: lowercase letters, spaces,
-    hyphens, en dashes and apostrophes. Everything else (punctuation, symbols,
-    other letters) becomes a space, and spaces collapse. Apostrophe variants
-    become ``'`` and ``x`` becomes ``ks``. The digraphs
-    ``sh th ch ng`` become the single symbols ``ʃ θ c ŋ`` of the extended model
-    vocabulary. Text with digits is rejected: no digit sentences were in the
-    training data and there is no verified way to read numbers aloud.
+    The rules live in ``tts_service/text/turkana.py``, shared with training.
+    Only symbols of the model vocabulary are kept; text with digits is rejected.
     """
-    if any(c.isdigit() for c in text):
-        raise ValueError("Text contains digits; the Turkana models cannot read numbers")
-    text = unicodedata.normalize("NFC", text).lower().translate(_CHAR_MAP)
-    text = re.sub(r"[^a-wyzŋʃθ\-–' ]", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    for src, dst in _DIGRAPHS:
-        text = text.replace(src, dst)
-    return text
+    return turkana_text.serving_tokens(text)
 
 
 class TurkanaVitsEngine(TTSEngine):

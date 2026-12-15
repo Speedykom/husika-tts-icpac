@@ -3,9 +3,9 @@
 The checkpoints are Coqui VITS models whose text encoder uses the MMS (fairseq)
 character vocabulary of ``facebook/mms-tts-kdj``, so the stock ``Synthesizer``
 path of the generic Coqui engine cannot load them. Loading follows the
-``karamojong_tts.py`` loader published in each model repo, and the text rules
-are ported from its ``karamojong_text.py`` (the repo code itself is not
-imported, so no downloaded Python is executed).
+``karamojong_tts.py`` loader published in each model repo (the repo code itself
+is not imported, so no downloaded Python is executed). The text rules come from
+``tts_service.text.karamojong``, the same module the training notebooks use.
 
 Checkpoints are served side by side, each under its own language code:
 
@@ -27,11 +27,11 @@ import logging
 import os
 import re
 import threading
-import unicodedata
 from pathlib import Path
 
 import numpy as np
 
+from ..text import karamojong as karamojong_text
 from .base import TTSEngine
 from .coqui_vits_engine import CoquiVitsEngine
 from .toposa_vits_engine import _parse_models
@@ -53,31 +53,14 @@ KARAMOJONG_MODELS: dict[str, dict] = _parse_models(
     os.environ.get("KARAMOJONG_MODELS", "")
 )
 
-# Text rules from karamojong_text.py in the model repo (provisional until a native
-# speaker confirms them). The kdj base vocabulary is kept unchanged, so every
-# letter outside it is mapped to the nearest base letter.
-_TYPOS = {"nngolo": "ngolo", "nngitunga": "ngitunga"}
-# Order matters: ng' before ng.
-_DIGRAPHS = [("ng'", "ŋ"), ("ngʼ", "ŋ"), ("ng", "ŋ"), ("th", "t"), ("ch", "c")]
-_OOV_MAP = {"f": "p", "v": "w", "z": "s", "q": "k", "x": "ks", "ñ": "ny", "h": ""}
-
 
 def normalise_text(text: str) -> str:
     """Normalise Karamojong text exactly as during training.
 
-    Lowercase letters and single spaces are kept, plus apostrophes and hyphens
-    inside words; punctuation becomes a space. ``ng``/``ng'`` become ``ŋ``,
-    ``th`` becomes ``t``, ``ch`` becomes ``c``, and loanword letters go to the
-    nearest kdj letter (``f→p v→w z→s q→k x→ks ñ→ny``, ``h`` dropped).
+    The rules live in ``tts_service.text.karamojong``, which the training
+    notebooks import too, so serving and training cannot drift apart.
     """
-    s = unicodedata.normalize("NFC", text).lower()
-    s = s.replace("’", "'").replace("‘", "'").replace("–", "-").replace("\xa0", " ")
-    s = re.sub(r"[^a-zñŋ' \-]", " ", s)
-    s = re.sub(r"(?<![a-zñŋ])['\-]|['\-](?![a-zñŋ])", " ", s)
-    t = " ".join(_TYPOS.get(w, w) for w in s.split())
-    for src, dst in _DIGRAPHS:
-        t = t.replace(src, dst)
-    return "".join(_OOV_MAP.get(c, c) for c in t)
+    return karamojong_text.text_to_tokens(text)
 
 
 class KaramojongVitsEngine(TTSEngine):
