@@ -23,8 +23,121 @@ UPLOADS_TMP=$LIVE_UPLOADS.restore-tmp
 UPLOADS_OLD=$LIVE_UPLOADS.pre-restore
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
+usage() {
+  echo "Usage: $0 [--dry-run] <backup_file>"
+  echo "       $0 [--dry-run] --from-offsite <husika_YYYYMMDD_HHMMSS.db>"
+  echo ""
+  echo "  --from-offsite  download the backup (and its uploads) from OFFSITE_REMOTE"
+  echo "                  into $BACKUP_DIR/offsite-restore_<TS>/ and restore that."
+  echo "                  Without a name, lists the off-server backups."
+  echo "  --dry-run       fetch and validate only: check the DB and the audio files,"
+  echo "                  then stop. No downtime and nothing live is changed."
+}
+
+# Options may come before or after the backup name: `restore.sh <file>
+# --dry-run` must never fall through to a real restore. More than one backup
+# name is an error, for the same reason.
+FROM_OFFSITE=0
+DRY_RUN=0
+POSITIONAL=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --from-offsite) FROM_OFFSITE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; POSITIONAL+=("$@"); break ;;
+    -*) echo "ERROR: unknown option $1"; usage; exit 1 ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+if [ "${#POSITIONAL[@]}" -gt 1 ]; then
+  echo "ERROR: expected one backup, got ${#POSITIONAL[@]}: ${POSITIONAL[*]}"
+  usage
+  exit 1
+fi
+set -- "${POSITIONAL[@]+"${POSITIONAL[@]}"}"
+
+if [ "$FROM_OFFSITE" = 1 ]; then
+  # shellcheck source=scripts/offsite_lib.sh
+  . "$SCRIPT_DIR/offsite_lib.sh"
+  offsite_load_config
+  offsite_check "" || exit 1  # no retention check when restoring
+
+  if [ -z "${1:-}" ]; then
+    usage
+    echo ""
+    echo "Off-server backups in $OFFSITE_REMOTE (+uploads: an uploads snapshot is restored with it):"
+    dbs=$(rclone lsf --files-only --include 'husika_*.db' "$OFFSITE_REMOTE/db" 2>/dev/null | LC_ALL=C sort) || dbs=""
+    manifests=$(rclone lsf --files-only --include 'uploads_*.txt' "$OFFSITE_REMOTE/manifests" 2>/dev/null) || manifests=""
+    if [ -z "$dbs" ]; then
+      echo "  No backups found (or $OFFSITE_REMOTE/db could not be listed)"
+    fi
+    for f in $dbs; do
+      ts=${f#husika_}; ts=${ts%.db}
+      if printf '%s\n' "$manifests" | grep -qFx "uploads_$ts.txt"; then
+        echo "  $f  +uploads"
+      else
+        echo "  $f"
+      fi
+    done
+    exit 1
+  fi
+
+  name=$(basename "$1")
+  if ! printf '%s\n' "$name" | grep -Eqx 'husika_[0-9]{8}_[0-9]{6}\.db'; then
+    echo "ERROR: expected a name like husika_20261211_020001.db, got '$name'."
+    exit 1
+  fi
+  ts=${name#husika_}; ts=${ts%.db}
+  FETCH_DIR=$BACKUP_DIR/offsite-restore_$(date +%Y%m%d_%H%M%S)
+
+  # Download into backups/offsite-restore_<now>/ with the same names backup.sh
+  # uses, so the normal pairing below finds uploads_<TS>/ next to the DB.
+  fetch_offsite() {
+    mkdir -p "$FETCH_DIR" || return 1
+    echo "Downloading $OFFSITE_REMOTE/db/$name ..."
+    rclone copyto --retries 3 "$OFFSITE_REMOTE/db/$name" "$FETCH_DIR/$name" || return 1
+    # List first, then match: a listing that fails (network, auth) must abort
+    # the restore, not be read as "this backup has no uploads".
+    local listing
+    if ! listing=$(rclone lsf --files-only --include "uploads_$ts.txt" "$OFFSITE_REMOTE/manifests"); then
+      echo "ERROR: could not list $OFFSITE_REMOTE/manifests to find this backup's uploads."
+      return 1
+    fi
+    if ! grep -qFx "uploads_$ts.txt" <<<"$listing"; then
+      echo "No uploads manifest for this backup off the server: only the DB will be restored."
+      return 0
+    fi
+    rclone copyto --retries 3 "$OFFSITE_REMOTE/manifests/uploads_$ts.txt" \
+      "$FETCH_DIR/uploads_$ts.txt" || return 1
+    mkdir -p "$FETCH_DIR/uploads_$ts" || return 1
+    echo "Downloading $(wc -l <"$FETCH_DIR/uploads_$ts.txt" | tr -d ' ') upload file(s) ..."
+    rclone copy --retries 3 --no-traverse --files-from "$FETCH_DIR/uploads_$ts.txt" \
+      "$OFFSITE_REMOTE/uploads" "$FETCH_DIR/uploads_$ts" || return 1
+    # rclone skips names it can't find, so check that every listed file arrived.
+    local missing=0 f
+    while IFS= read -r f; do
+      [ -z "$f" ] || [ -f "$FETCH_DIR/uploads_$ts/$f" ] || {
+        echo "  missing off the server: uploads/$f"
+        missing=$((missing + 1))
+      }
+    done <"$FETCH_DIR/uploads_$ts.txt"
+    if [ "$missing" != 0 ]; then
+      echo "ERROR: $missing file(s) listed in uploads_$ts.txt are not in $OFFSITE_REMOTE/uploads."
+      return 1
+    fi
+  }
+  if ! fetch_offsite; then
+    echo "ERROR: download from $OFFSITE_REMOTE failed; nothing live was changed."
+    rm -rf "$FETCH_DIR"
+    exit 1
+  fi
+  echo "Downloaded to: $FETCH_DIR"
+  set -- "$FETCH_DIR/$name"
+fi
+
 if [ -z "${1:-}" ]; then
-  echo "Usage: $0 <backup_file>"
+  usage
   echo ""
   echo "Available backups (+uploads: an uploads snapshot is restored with it):"
   found=0
@@ -72,8 +185,37 @@ PY
   fi
 }
 
-# Check a scratch copy: opening a WAL-mode DB creates -wal/-shm sidecars, which
-# we don't want left next to the backup file itself.
+# merge_wal <db>: fold <db>-wal into <db> (a full checkpoint), so the DB file
+# alone holds every write. Returns non-zero if that can't be done or confirmed.
+merge_wal() {
+  local f=$1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$f" <<'PY' || return 1
+import sqlite3, sys
+try:
+    con = sqlite3.connect(sys.argv[1])
+    busy, logged, done = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    con.close()
+    ok = busy == 0 and logged == done
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+  elif command -v sqlite3 >/dev/null 2>&1; then
+    sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE)' |
+      awk -F'|' '{ exit !($1 == 0 && $2 == $3) }' || return 1
+  else
+    echo "ERROR: python3 or sqlite3 is needed to read $f's -wal file."
+    return 1
+  fi
+  # Closing the last connection removes the -wal; a non-empty one left over
+  # would mean writes that are still not in the DB file.
+  [ ! -s "$f-wal" ]
+}
+
+# Restore from a scratch copy, never from the backup file in place: opening a
+# WAL-mode DB creates -wal/-shm sidecars, which we don't want left next to the
+# backup file itself. The same copy is validated, checked and swapped in.
 CHECK_DIR=$(mktemp -d)
 # Set while the stack is down (see on_exit). DB_SWAP_STARTED is set right
 # before the restored DB is renamed into place: once that rename has happened
@@ -84,6 +226,10 @@ STACK_DOWN=0
 DB_SWAP_STARTED=0
 OWN_UPLOADS_OLD=0
 RESTORE_TMP=$LIVE_DB.restore-tmp
+# The live DB's WAL/SHM are moved here (not deleted) right before the swap, so
+# a failed or interrupted swap can put them back. See move_sidecars_aside.
+SIDECARS=("$LIVE_DB-wal" "$LIVE_DB-shm")
+SIDECAR_OLD=.restore-old
 restore_applied() {
   [ "$DB_SWAP_STARTED" = 1 ] && [ ! -e "$RESTORE_TMP" ]
 }
@@ -99,6 +245,7 @@ on_exit() {
       STACK_DOWN=0
       echo "Interrupted after the restore was applied. Starting the stack."
       if [ "$OWN_UPLOADS_OLD" = 1 ]; then rm -rf "$UPLOADS_OLD" || true; fi
+      drop_old_sidecars
       docker compose -f "$DEPLOY_DIR/docker-compose.yml" up -d || true
     else
       abort_restore "restore interrupted or failed unexpectedly"
@@ -122,6 +269,20 @@ trap 'on_hup "$BACKUP_FILE"' HUP
 # stack again, instead of leaving the site down.
 trap 'exit 130' INT TERM
 cp "$BACKUP_FILE" "$CHECK_DIR/check.db"
+# A pre-restore_* safety copy keeps the live DB's -wal from before that restore
+# (only after an unclean shutdown). It may hold writes that are not in the DB
+# file yet, so undoing the restore must bring them back: merge it into the copy.
+# Nightly backups never have one (the SQLite backup API writes a complete file).
+if [ -s "$BACKUP_FILE-wal" ]; then
+  cp "$BACKUP_FILE-wal" "$CHECK_DIR/check.db-wal"
+  if ! merge_wal "$CHECK_DIR/check.db"; then
+    echo "ERROR: could not merge $BACKUP_FILE-wal into the database."
+    echo "It holds writes that are not in $BACKUP_FILE, so restoring the file alone"
+    echo "would lose them — refusing to restore."
+    exit 1
+  fi
+  echo "Merged $BACKUP_FILE-wal (writes not yet in the DB file) into the restored copy."
+fi
 if ! validate_sqlite "$CHECK_DIR/check.db"; then
   echo "ERROR: $BACKUP_FILE failed SQLite validation — refusing to restore."
   exit 1
@@ -162,6 +323,16 @@ if [ -n "$UPLOADS_SNAPSHOT" ] && [ -e "$UPLOADS_OLD" ]; then
   echo "Check it, move it back to $LIVE_UPLOADS or delete it, then retry."
   exit 1
 fi
+# Same for the live DB's WAL/SHM set aside by an interrupted restore: they may
+# hold writes that are not in the DB file yet, so never delete them here.
+for sidecar in "${SIDECARS[@]}"; do
+  if [ -e "$sidecar$SIDECAR_OLD" ]; then
+    echo "ERROR: $sidecar$SIDECAR_OLD exists, left by an interrupted restore."
+    echo "If $LIVE_DB is the database from before that restore, move it back to"
+    echo "$sidecar; otherwise delete it. Then retry."
+    exit 1
+  fi
+done
 # Only a $UPLOADS_OLD this run created may be moved back or deleted below; a
 # DB-only restore leaves any leftover one alone.
 [ -n "$UPLOADS_SNAPSHOT" ] && OWN_UPLOADS_OLD=1
@@ -169,6 +340,7 @@ fi
 # Report ratings whose audio file will be missing after the restore. Missing
 # files are not fatal (they may predate uploads backups), so only warn, and do
 # it before any downtime so the operator can still cancel.
+AUDIO_OK=1
 if command -v python3 >/dev/null 2>&1; then
   if [ -n "$UPLOADS_SNAPSHOT" ]; then
     mkdir -p "$CHECK_DIR/data"
@@ -185,6 +357,20 @@ if command -v python3 >/dev/null 2>&1; then
     1) echo "WARNING: the ratings above will have no audio file after this restore." ;;
     *) echo "WARNING: could not check the audio files of this backup (see above)." ;;
   esac
+  [ "$check_rc" = 0 ] || AUDIO_OK=0
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+  echo "Dry run: $BACKUP_FILE passed SQLite validation."
+  if [ -n "$UPLOADS_SNAPSHOT" ]; then
+    echo "Its uploads snapshot is $UPLOADS_SNAPSHOT ($(find "$UPLOADS_SNAPSHOT" -type f | wc -l | tr -d ' ') files)."
+  else
+    echo "It has no uploads snapshot."
+  fi
+  echo "Nothing live was changed. Run again without --dry-run to restore it."
+  # Exit 2 (not 1): the backup is usable, but some ratings would lose audio.
+  [ "$AUDIO_OK" = 1 ] || exit 2
+  exit 0
 fi
 
 echo "Restoring from: $BACKUP_FILE"
@@ -230,6 +416,40 @@ rollback_uploads() {
   fi
 }
 
+# Rename the live DB's WAL/SHM to *.restore-old. They must not stay next to the
+# restored DB (SQLite would replay the old WAL on top of it and corrupt it),
+# but deleting them would lose any writes not yet checkpointed into the DB
+# file if the swap then failed.
+move_sidecars_aside() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    if [ -e "$sidecar" ]; then
+      mv "$sidecar" "$sidecar$SIDECAR_OLD" || return 1
+    fi
+  done
+}
+
+# Put the set-aside WAL/SHM back next to the live DB. Returns non-zero if that
+# fails, in which case they are still in *.restore-old.
+rollback_sidecars() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    if [ -e "$sidecar$SIDECAR_OLD" ]; then
+      mv "$sidecar$SIDECAR_OLD" "$sidecar" || return 1
+    fi
+  done
+}
+
+# The restored DB is in place: the old WAL/SHM are no longer needed (they are
+# kept in the pre-restore_* safety copy).
+drop_old_sidecars() {
+  local sidecar
+  for sidecar in "${SIDECARS[@]}"; do
+    rm -f "$sidecar$SIDECAR_OLD" ||
+      echo "WARNING: could not remove $sidecar$SIDECAR_OLD; delete it before the next restore."
+  done
+}
+
 abort_restore() {
   # Don't let a second Ctrl+C interrupt the rollback, and don't run it twice.
   trap '' INT TERM HUP PIPE
@@ -240,6 +460,16 @@ abort_restore() {
   echo "ERROR: $1 — aborting."
   rm -f "$RESTORE_TMP" || true
   rm -rf "$UPLOADS_TMP" "$SAFETY_PARTIAL" || true
+  if ! rollback_sidecars; then
+    echo "ERROR: could not move the database's WAL/SHM back from"
+    echo "$LIVE_DB-wal$SIDECAR_OLD / -shm$SIDECAR_OLD."
+    echo "They may hold recent writes: move them back to $LIVE_DB-wal / -shm by hand"
+    echo "before starting the stack, or the app will run without those writes:"
+    echo "  docker compose -f $DEPLOY_DIR/docker-compose.yml up -d"
+    rollback_uploads ||
+      echo "ERROR: the live uploads are also still in $UPLOADS_OLD; move them back to $LIVE_UPLOADS."
+    exit 1
+  fi
   if ! rollback_uploads; then
     echo "ERROR: could not move $UPLOADS_OLD back to $LIVE_UPLOADS."
     echo "The live database was not modified, but the live uploads are in"
@@ -278,7 +508,8 @@ if [ -d "$SAFETY_PARTIAL" ]; then
   echo "Previous database and uploads saved to: $SAFETY_DIR"
 fi
 
-cp "$BACKUP_FILE" "$RESTORE_TMP" ||
+# The validated copy, which includes any -wal merged into it above.
+cp "$CHECK_DIR/check.db" "$RESTORE_TMP" ||
   abort_restore "could not copy $BACKUP_FILE to $RESTORE_TMP"
 
 if [ -n "$UPLOADS_SNAPSHOT" ]; then
@@ -301,11 +532,14 @@ fi
 
 # The app runs SQLite in WAL mode. A -wal/-shm left by the old DB (e.g. after an
 # unclean shutdown) would be replayed on top of the restored file and corrupt
-# it, so remove them only now, right before swapping the file in.
-rm -f "$LIVE_DB"-wal "$LIVE_DB"-shm
+# it, so move them aside only now, right before swapping the file in. They are
+# put back if the swap fails, and deleted once it has succeeded.
+move_sidecars_aside ||
+  abort_restore "could not move $LIVE_DB's WAL/SHM aside"
 DB_SWAP_STARTED=1
 mv "$RESTORE_TMP" "$LIVE_DB" ||
   abort_restore "could not move $RESTORE_TMP into place"
+drop_old_sidecars
 # Both swaps succeeded; the old uploads are kept in $SAFETY_DIR/uploads.
 if [ "$OWN_UPLOADS_OLD" = 1 ]; then
   rm -rf "$UPLOADS_OLD" ||
