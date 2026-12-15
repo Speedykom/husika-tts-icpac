@@ -33,10 +33,10 @@ test:
 	uv run pytest tests/ -v
 
 lint:
-	uv run ruff check tts_service/ tests/
+	uv run ruff check tts_service/ tests/ ml/ --extend-exclude "*.ipynb"
 
 format:
-	uv run ruff format tts_service/ tests/
+	uv run ruff format tts_service/ tests/ ml/
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
