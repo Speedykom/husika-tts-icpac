@@ -1,0 +1,138 @@
+{
+  "method": "per clip: 25 ms frames, 10 ms hop; noise = 10th percentile frame dB, speech = 95th percentile; snr = speech - noise; per speaker: median",
+  "cutoff_db": 32.0,
+  "noisy": [
+    "T01",
+    "T07",
+    "T09",
+    "T11"
+  ],
+  "speakers": [
+    {
+      "speaker": "T01",
+      "clips": 100,
+      "minutes": 18.8,
+      "snr_median": 29.6,
+      "noise_floor": -45.349999999999994,
+      "speech_level": -15.7,
+      "noisy": true
+    },
+    {
+      "speaker": "T09",
+      "clips": 100,
+      "minutes": 17.1,
+      "snr_median": 29.6,
+      "noise_floor": -49.8,
+      "speech_level": -20.95,
+      "noisy": true
+    },
+    {
+      "speaker": "T11",
+      "clips": 100,
+      "minutes": 12.6,
+      "snr_median": 30.049999999999997,
+      "noise_floor": -59.2,
+      "speech_level": -29.6,
+      "noisy": true
+    },
+    {
+      "speaker": "T07",
+      "clips": 100,
+      "minutes": 18.8,
+      "snr_median": 30.35,
+      "noise_floor": -44.95,
+      "speech_level": -14.350000000000001,
+      "noisy": true
+    },
+    {
+      "speaker": "T12",
+      "clips": 100,
+      "minutes": 12.7,
+      "snr_median": 34.849999999999994,
+      "noise_floor": -59.75,
+      "speech_level": -24.7,
+      "noisy": false
+    },
+    {
+      "speaker": "T05",
+      "clips": 200,
+      "minutes": 25.3,
+      "snr_median": 36.6,
+      "noise_floor": -64.3,
+      "speech_level": -27.3,
+      "noisy": false
+    },
+    {
+      "speaker": "T06",
+      "clips": 100,
+      "minutes": 15.7,
+      "snr_median": 40.4,
+      "noise_floor": -57.6,
+      "speech_level": -16.45,
+      "noisy": false
+    },
+    {
+      "speaker": "T13",
+      "clips": 100,
+      "minutes": 15.0,
+      "snr_median": 40.5,
+      "noise_floor": -60.4,
+      "speech_level": -19.6,
+      "noisy": false
+    },
+    {
+      "speaker": "T04",
+      "clips": 100,
+      "minutes": 19.0,
+      "snr_median": 41.8,
+      "noise_floor": -64.15,
+      "speech_level": -20.4,
+      "noisy": false
+    },
+    {
+      "speaker": "T03",
+      "clips": 100,
+      "minutes": 14.0,
+      "snr_median": 42.1,
+      "noise_floor": -63.6,
+      "speech_level": -20.95,
+      "noisy": false
+    },
+    {
+      "speaker": "T10",
+      "clips": 100,
+      "minutes": 13.7,
+      "snr_median": 42.650000000000006,
+      "noise_floor": -58.9,
+      "speech_level": -16.2,
+      "noisy": false
+    },
+    {
+      "speaker": "T08",
+      "clips": 100,
+      "minutes": 20.6,
+      "snr_median": 43.3,
+      "noise_floor": -63.9,
+      "speech_level": -20.3,
+      "noisy": false
+    },
+    {
+      "speaker": "T02",
+      "clips": 120,
+      "minutes": 16.8,
+      "snr_median": 44.3,
+      "noise_floor": -64.2,
+      "speech_level": -20.1,
+      "noisy": false
+    },
+    {
+      "speaker": "T14",
+      "clips": 100,
+      "minutes": 21.6,
+      "snr_median": 48.55,
+      "noise_floor": -78.2,
+      "speech_level": -29.7,
+      "noisy": false
+    }
+  ]
+}

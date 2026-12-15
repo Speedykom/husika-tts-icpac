@@ -1,0 +1,98 @@
+{
+ "seed": 42,
+ "ratios_train_val_test": [
+  70,
+  20,
+  10
+ ],
+ "thresholds": {
+  "min_seconds": 1.5,
+  "max_seconds": 30.0
+ },
+ "recordings_collected": 1520,
+ "usable": 1484,
+ "excluded": 36,
+ "excluded_reasons": {
+  "digits or symbols in the text": 31,
+  "longer than 30.0 s": 5
+ },
+ "target_counts": {
+  "test": 148,
+  "validation": 297,
+  "train": 1039
+ },
+ "splits": {
+  "train": {
+   "clips": 1039,
+   "hours": 3.369,
+   "mean_s": 11.67,
+   "median_s": 11.2,
+   "min_s": 3.2,
+   "max_s": 29.536,
+   "speakers": {
+    "PK01": 134,
+    "PK02": 206,
+    "PK03": 285,
+    "PK04": 205,
+    "PK05": 209
+   },
+   "words_per_text_mean": 16.3
+  },
+  "validation": {
+   "clips": 297,
+   "hours": 0.916,
+   "mean_s": 11.11,
+   "median_s": 10.98,
+   "min_s": 4.064,
+   "max_s": 28.544,
+   "speakers": {
+    "PK01": 38,
+    "PK02": 59,
+    "PK03": 81,
+    "PK04": 59,
+    "PK05": 60
+   },
+   "words_per_text_mean": 16.0
+  },
+  "test": {
+   "clips": 148,
+   "hours": 0.495,
+   "mean_s": 12.05,
+   "median_s": 11.18,
+   "min_s": 4.0,
+   "max_s": 29.504,
+   "speakers": {
+    "PK01": 19,
+    "PK02": 29,
+    "PK03": 41,
+    "PK04": 29,
+    "PK05": 30
+   },
+   "words_per_text_mean": 17.3
+  }
+ },
+ "flag_counts_all_clips": {
+  "long_over_20s": 54,
+  "speaking_rate_outlier": 4,
+  "clipped": 5
+ },
+ "checks": {
+  "sentence_overlap": {
+   "train&validation": 0,
+   "train&test": 0,
+   "validation&test": 0
+  },
+  "text_overlap": {
+   "train&validation": 0,
+   "train&test": 0,
+   "validation&test": 0
+  },
+  "files_match_metadata": true,
+  "oov_word_rate_vs_train": {
+   "validation": 0.1542,
+   "test": 0.1362
+  },
+  "train_vocab_size": 3924
+ },
+ "character_inventory": " '-abcdefghijklmnopqrstuvwyz"
+}
